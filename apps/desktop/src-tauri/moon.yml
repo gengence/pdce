@@ -1,0 +1,15 @@
+$schema: "../../../.moon/cache/schemas/project.json"
+
+language: "rust"
+layer: "application"
+stack: "backend"
+dependsOn:
+  - "core"
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "capabilities/**/*"
+    - "icons/**/*"
+    - "build.rs"
+    - "tauri.conf.json"
+    - "Cargo.toml"

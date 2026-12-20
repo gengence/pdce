@@ -1,0 +1,10 @@
+$schema: "./cache/schemas/toolchains.json"
+
+javascript:
+  packageManager: "pnpm"
+
+node: {}
+
+pnpm: {}
+
+rust: {}

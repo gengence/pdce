@@ -1,0 +1,67 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fff, #191b21);
+  --ink: light-dark(#242633, #e3e6ee);
+  --muted: light-dark(#626978, #a5abbb);
+  --line: light-dark(#e3e6ed, #343845);
+  --panel: light-dark(#f4f5f9, #242730);
+  --accent: light-dark(#414dc2, #a5afff);
+  --tint: light-dark(#eef0ff, #303454);
+  --pin: light-dark(#fff8e3, #362f22);
+  font: 16px/1.55 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+* { box-sizing: border-box }
+body { max-width: 58rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); overflow-wrap: anywhere }
+header { padding: 1rem 0 1.4rem }
+header h1 { margin: .3rem 0; letter-spacing: -.035em; line-height: 1.2; font-size: clamp(1.8rem, 4vw, 2.6rem) }
+header p { white-space: pre-wrap; margin: .7rem 0 }
+.meta, footer, .day, small, .notice, time, sub { color: var(--muted) }
+.meta, footer { font-size: .9rem }
+.meta b { color: var(--accent); margin-right: .4rem; font-size: 1.1rem; letter-spacing: -.04em }
+footer { margin-top: 2rem; padding: 1rem 0; border-top: 1px solid var(--line); display: flex; justify-content: space-between }
+.day { display: flex; align-items: center; gap: 1rem; font-size: .8rem; font-weight: 600; margin: 1rem 0 }
+.day::before, .day::after { content: ""; height: 1px; background: var(--line); flex: 1 }
+article { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .85rem; padding: .65rem .8rem; margin: 0 -.8rem; border-radius: .6rem; scroll-margin-top: 1rem }
+article:target { background: var(--tint); box-shadow: inset 3px 0 var(--accent) }
+.pinned { background: var(--pin) }
+.avatar { display: grid; place-items: center; border-radius: 50%; width: 2.5rem; height: 2.5rem; font-weight: 650; color: white }
+.c0 { background: #555dc4 } .c1 { background: #28746b } .c2 { background: #8f4f79 }
+.c3 { background: #9b563a } .c4 { background: #426995 } .c5 { background: #7354a5 }
+.by { display: flex; align-items: baseline; column-gap: .55rem; flex-wrap: wrap }
+.by bdi { font-weight: 650 }
+time, small, .reply { font-size: .8rem }
+time { font-variant-numeric: tabular-nums }
+a { color: var(--accent); text-decoration: none }
+a:hover, a:focus-visible { text-decoration: underline }
+article :is(p, ul, ol, pre, blockquote, h1, h2, h3) { margin: .18rem 0 }
+article p { white-space: pre-wrap }
+article h1 { font-size: 1.5rem }
+article h2 { font-size: 1.25rem }
+article h3 { font-size: 1.1rem }
+ul, ol { padding-left: 1.5rem }
+blockquote, section { border-left: .22rem solid var(--line); padding-left: .8rem }
+section { max-width: 38rem; background: var(--panel); padding: .7rem 1rem; border-radius: .25rem; margin-top: .45rem }
+section small { display: block }
+sub { vertical-align: baseline; font-size: .84rem }
+code, pre { background: var(--panel); border-radius: .3rem; padding: .1em .3em }
+pre { padding: .7rem; overflow: auto; border: 1px solid var(--line) }
+pre code { padding: 0 }
+.mention, .reaction { background: var(--tint); border-radius: .3rem; padding: .05rem .2rem }
+.mention { color: var(--accent) }
+.reaction { display: inline-block; margin: .35rem .3rem 0 0; padding: .1rem .45rem; font-size: .86rem }
+.spoiler, summary { cursor: pointer }
+.spoiler { border-radius: .2rem; background: var(--panel) }
+.spoiler:not(:hover, :focus-within), .spoiler:not(:hover, :focus-within) * { color: transparent; background: var(--muted); text-decoration: none }
+.file { width: fit-content; max-width: 100%; font-size: .9rem; margin-top: .4rem; padding: .4rem .7rem; border-radius: .5rem; border: 1px solid var(--line) }
+img, video, audio { display: block; max-width: 100%; max-height: 28rem; margin: .25rem 0 }
+@media (max-width: 32rem) {
+  .avatar { height: 1.8rem; width: 1.8rem; font-size: .85rem }
+  article { gap: .55rem }
+}
+@media print {
+  :root { color-scheme: light }
+  article { break-inside: avoid }
+  footer a { display: none }
+}

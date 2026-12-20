@@ -1,0 +1,36 @@
+$schema: "../cache/schemas/tasks.json"
+
+inheritedBy:
+  language: "rust"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "build.rs"
+    - "Cargo.toml"
+  tests:
+    - "tests/**/*"
+
+implicitInputs:
+  - "/Cargo.toml"
+  - "/Cargo.lock"
+  - "/rust-toolchain.toml"
+
+tasks:
+  format:
+    command: "cargo fmt"
+    preset: "utility"
+  lint:
+    script: "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings"
+    deps:
+      - "^:lint"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+  test:
+    command: "cargo test --locked"
+    deps:
+      - "^:test"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"

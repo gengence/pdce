@@ -1,0 +1,42 @@
+$schema: "../../.moon/cache/schemas/project.json"
+
+language: "typescript"
+layer: "application"
+stack: "frontend"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "index.html"
+  configs:
+    - "package.json"
+    - "tsconfig.json"
+    - "vite.config.ts"
+    - "eslint.config.js"
+    - ".prettierrc"
+    - ".prettierignore"
+
+tasks:
+  build:
+    command: "vite build"
+    inputs:
+      - "@group(sources)"
+      - "@group(configs)"
+    outputs:
+      - "dist"
+  typecheck:
+    command: "svelte-check --tsconfig ./tsconfig.json"
+    inputs:
+      - "@group(sources)"
+      - "@group(configs)"
+  lint:
+    script: "eslint . && prettier --check ."
+    inputs:
+      - "@group(sources)"
+      - "@group(configs)"
+  format:
+    command: "prettier --write ."
+    preset: "utility"
+  dev:
+    command: "tauri dev"
+    preset: "server"

@@ -1,0 +1,11 @@
+$schema: "./cache/schemas/workspace.json"
+
+projects:
+  core: "crates/core"
+  cli: "crates/cli"
+  desktop: "apps/desktop"
+  tauri: "apps/desktop/src-tauri"
+
+vcs:
+  client: "git"
+  defaultBranch: "master"
