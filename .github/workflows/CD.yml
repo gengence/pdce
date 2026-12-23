@@ -54,6 +54,10 @@ jobs:
           COMPONENT: ${{ needs.ci.outputs.component }}
       - run: sha256sum --strict --check SHA256SUMS
         working-directory: target/candidate
+      - name: Check
+        if: hashFiles('target/candidate/Formula/pdce.rb') != ''
+        working-directory: target/candidate
+        run: ruby -c Formula/pdce.rb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pdce-${{ needs.ci.outputs.component }}-${{ needs.ci.outputs.version }}-${{ github.sha }}-candidate

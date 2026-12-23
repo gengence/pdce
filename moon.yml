@@ -23,6 +23,7 @@ tasks:
     command: "pnpm run test"
     inputs:
       - "@group(scripts)"
+      - "packaging/homebrew/pdce.rb.in"
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/*/Cargo.toml"

@@ -213,12 +213,11 @@ try {
     else if (native === "linux") packageLinux();
     else packageWindows();
   }
-  const sums = checksums(output, files);
-  writeFileSync(join(output, "SHA256SUMS"), sums);
+  writeFileSync(join(output, "SHA256SUMS"), checksums(output, files));
   verify(output, files);
   if (process.env.GITHUB_OUTPUT)
     appendFileSync(process.env.GITHUB_OUTPUT, "path=" + output + "\n");
-  console.log(output, sums);
+  else console.log(output);
 } catch (error) {
   rmSync(output, { recursive: true, force: true });
   throw error;

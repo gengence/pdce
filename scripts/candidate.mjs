@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
-import { checksums, packages, root, verify, version } from "./artifacts.mjs";
-import { components } from "./release.mjs";
+import {
+  checksum,
+  checksums,
+  packages,
+  root,
+  verify,
+  version,
+} from "./artifacts.mjs";
+import { components, selection } from "./release.mjs";
 
 assert(process.argv.length <= 3, "Expected one component");
-const component = process.argv[2] ?? "both";
+const ref = process.env.GITHUB_REF ?? "";
+const component = selection(ref, process.argv[2] ?? "both");
 const selected = components(component);
 const input = "target/downloads";
 const output = "target/candidate";
@@ -44,5 +58,21 @@ execFileSync("git", [
 ]);
 writeFileSync(join(output, "REVISION"), revision + "\n");
 files.push(source, "REVISION");
+if (
+  selected.includes("cli") &&
+  /^refs\/tags\/(?:cli-)?v\d+\.\d+\.\d+$/.test(ref)
+) {
+  const template = readFileSync(
+    join(root, "packaging/homebrew/pdce.rb.in"),
+    "utf8",
+  );
+  const formula = template
+    .replace("@TAG@", ref.slice("refs/tags/".length))
+    .replace("@SOURCE@", source)
+    .replace("@SHA256@", checksum(output, source));
+  mkdirSync(join(output, "Formula"));
+  writeFileSync(join(output, "Formula/pdce.rb"), formula);
+  files.push("Formula/pdce.rb");
+}
 writeFileSync(join(output, "SHA256SUMS"), checksums(output, files));
 verify(output, files);

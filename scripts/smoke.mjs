@@ -33,7 +33,6 @@ const env = { ...process.env, PDCE_DB: db };
 delete env.PDCE_TOKEN;
 
 function run(...args) {
-  const start = performance.now();
   const result = spawnSync(executable, args, {
     cwd: root,
     env,
@@ -42,13 +41,13 @@ function run(...args) {
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr);
-  console.log(
-    args[0],
-    Math.round(performance.now() - start),
-    "ms",
-    result.stderr.trim(),
-  );
   return result;
+}
+
+function checkPlan(...args) {
+  run("delete", "plan", "--dms", ...args);
+  const summary = run("delete", "show", "--plan", "1").stdout.split("\t");
+  assert.deepEqual(summary.slice(0, 3), ["1", channel, String(count)]);
 }
 
 function checkCount(archive) {
@@ -118,9 +117,7 @@ try {
   const reimport = run("import", ".");
   checkImport(reimport, 0, count);
   run("export", channel, "--offline", "-o", "out.json");
-  run("delete", "plan", "--dms");
-  const summary = run("delete", "show", "--plan", "1").stdout.split("\t");
-  assert.deepEqual(summary.slice(0, 3), ["1", channel, String(count)]);
+  checkPlan();
   const archive = new DatabaseSync(db, { readOnly: true });
   try {
     assert.equal(
@@ -158,9 +155,7 @@ try {
     }
   }
   env.PDCE_DB = join(root, "package.db");
-  run("delete", "plan", "--dms", "--package", ".");
-  const direct = run("delete", "show", "--plan", "1").stdout.split("\t");
-  assert.deepEqual(direct.slice(0, 3), ["1", channel, String(count)]);
+  checkPlan("--package", ".");
   console.log("Verified", count, "messages");
 } finally {
   rmSync(root, { recursive: true, force: true });

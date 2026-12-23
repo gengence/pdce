@@ -4,6 +4,17 @@ Performance Discord Chat Exporter: a replacement for DiscordChatExporter that al
 
 pdce is in early development. Both the CLI and desktop app can browse servers and direct messages, sync channels, import Discord data packages into a local archive, export messages as JSON, HTML, plain text, or CSV, and delete your own messages from Discord.
 
+## Homebrew on Apple silicon
+
+The CLI uses the [`gengence/tap` Homebrew tap](https://github.com/gengence/homebrew-tap). Once the first formula is published, install it on an Apple silicon Mac with
+
+```sh
+brew install gengence/tap/pdce
+pdce --version
+```
+
+To run the CLI from this checkout, use `cargo run --locked -p pdce-cli -- --help`.
+
 ## Usage
 
 ```sh
@@ -216,6 +227,7 @@ In HTML, text, and CSV, user, role, and channel mentions are replaced by names (
 | `crates/cli` | The `pdce` command-line binary |
 | `apps/desktop` | Desktop frontend (Svelte 5, TypeScript) |
 | `apps/desktop/src-tauri` | Desktop backend (Tauri 2) |
+| `packaging/homebrew/pdce.rb.in` | CLI formula template for `gengence/tap` |
 | `scripts` | Native packaging, smoke tests and release candidate assembly |
 
 ## Development
@@ -284,6 +296,20 @@ For a cross-compiled CLI archive, build the release binary for `x86_64-unknown-l
 3. Download `pdce-<component>-<version>-<commit>-candidate` from the CD run. CD verifies the selected packages and their checksums on all three platforms before assembly. The candidate includes the downloads listed above, the source archive from the same commit, `REVISION` and `SHA256SUMS`. It expires after 14 days.
 4. Compare `REVISION` with the intended commit in the workflow run. In the extracted directory run `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux. On Windows compare `Get-FileHash -Algorithm SHA256` results with the manifest. A checksum detects changed files but cannot authenticate their publisher.
 5. Test launch, import, search, export and offline deletion preview on each target OS with a disposable archive. If a check fails, discard the candidate and run the workflow again from the corrected revision.
+
+### Releasing the CLI on Homebrew
+
+CD renders the [formula template](packaging/homebrew/pdce.rb.in) for stable `cli-vX.Y.Z` and `vX.Y.Z` tags. Branch builds, prerelease tags and desktop-only releases omit the formula. The separate [`gengence/tap` repository](https://github.com/gengence/homebrew-tap) tests the formula and publishes Apple silicon bottles. This repository needs no write access to the tap.
+
+1. [Verify the candidate](#checking-a-release-candidate), including `Formula/pdce.rb` and `pdce-X.Y.Z-source.tar.gz` in `SHA256SUMS`.
+2. Attach that exact source archive to a draft GitHub Release for the same tag in `gengence/pdce`. GitHub's automatic source archives have different checksums. Add any other final downloads, publish the release and verify that the formula URL is public and its download matches the formula's SHA-256.
+3. Open a pull request against `main` in [`gengence/tap`](https://github.com/gengence/homebrew-tap) with the candidate's `Formula/pdce.rb` at the same path. Review the diff and wait for **brew test-bot** to pass.
+4. Leave the pull request open and follow the [tap's publication instructions](https://github.com/gengence/homebrew-tap#maintaining-the-formula). Run **brew pr-pull** in the tap with the pull request number and reviewed head SHA to publish the bottles and update the formula.
+5. On a clean Apple silicon Mac, run `brew install gengence/tap/pdce`, confirm Homebrew pours a compatible bottle, then run `brew test gengence/tap/pdce` and `pdce --version`.
+
+When a compatible bottle is unavailable, Homebrew builds the CLI from source using locked Rust dependencies. The Apple silicon linker supplies an ad hoc signature. This distribution path needs no Apple Developer ID or notarization.
+
+See Homebrew's [tap maintenance guide](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap) and [Rust formula conventions](https://docs.brew.sh/Language-Specific-Formulae#rust).
 
 ### Preparing signed public downloads
 

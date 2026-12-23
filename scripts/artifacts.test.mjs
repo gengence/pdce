@@ -6,12 +6,19 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checksums, packages, verify, version } from "./artifacts.mjs";
+import {
+  checksum,
+  checksums,
+  packages,
+  verify,
+  version,
+} from "./artifacts.mjs";
 import { selection } from "./release.mjs";
 
 function temporary(t) {
@@ -50,12 +57,39 @@ test("only complete, unchanged downloads match the manifest", (t) => {
   writeFileSync(join(dir, "SHA256SUMS"), checksums(dir, files));
   verify(dir, files);
   assert.throws(() => verify(dir, [cli]));
+  assert.throws(() => verify(dir, [...files, cli]), /Duplicate artifact/);
   writeFileSync(path, "changed");
   assert.throws(() => verify(dir, files));
   writeFileSync(path, "");
   assert.throws(() => checksums(dir, files));
   rmSync(path);
   assert.throws(() => verify(dir, files));
+});
+
+test("the candidate verifies the exact tap path and formula contents", (t) => {
+  const dir = temporary(t);
+  const folder = join(dir, "Formula");
+  const files = ["Formula/pdce.rb"];
+  mkdirSync(folder);
+  const path = join(folder, "pdce.rb");
+  writeFileSync(path, "formula");
+  writeFileSync(join(dir, "SHA256SUMS"), checksums(dir, files));
+  assert.equal(
+    readFileSync(join(dir, "SHA256SUMS"), "utf8"),
+    checksum(dir, files[0]) + "  Formula/pdce.rb\n",
+  );
+  verify(dir, files);
+  const extra = join(folder, "other.rb");
+  writeFileSync(extra, "unexpected");
+  assert.throws(() => verify(dir, files));
+  rmSync(extra);
+  writeFileSync(path, "changed");
+  assert.throws(() => verify(dir, files));
+  rmSync(folder, { recursive: true });
+  const outside = temporary(t);
+  writeFileSync(join(outside, "pdce.rb"), "formula");
+  symlinkSync(outside, folder, "junction");
+  assert.throws(() => verify(dir, files), /Invalid directory/);
 });
 
 test("ordinary CI builds both applications unless explicitly selected", () => {
@@ -90,11 +124,15 @@ function candidate(t, component, expected) {
     files.push(...downloads);
   }
   const output = join(root, "target/candidate");
-  function run(sha = revision) {
+  function run(sha = revision, ref = "refs/heads/main") {
     execFileSync(
       process.execPath,
       [join(import.meta.dirname, "candidate.mjs"), component],
-      { cwd: root, env: { ...process.env, GITHUB_SHA: sha }, stdio: "pipe" },
+      {
+        cwd: root,
+        env: { ...process.env, GITHUB_SHA: sha, GITHUB_REF: ref },
+        stdio: "pipe",
+      },
     );
   }
   return { input, output, files, run };
@@ -116,6 +154,26 @@ for (const [component, prefix, expected] of [
       );
       assert.throws(() => selection(ref + ".1", ""));
       assert.throws(() => selection("refs/tags/" + prefix, ""));
+    },
+  );
+
+  test(
+    component + " release tags generate a formula only for stable CLI releases",
+    (t) => {
+      const { output, files, run } = candidate(t, component, expected);
+      const tag = prefix + version;
+      run(revision, "refs/tags/" + tag);
+      const source = "pdce-" + version + "-source.tar.gz";
+      files.push(source, "REVISION");
+      if (expected.includes("cli") && /^\d+\.\d+\.\d+$/.test(version)) {
+        const formula = readFileSync(join(output, "Formula/pdce.rb"), "utf8");
+        const url = `https://github.com/gengence/pdce/releases/download/${tag}/${source}`;
+        assert(formula.includes(`url "${url}"`));
+        assert(formula.includes('sha256 "' + checksum(output, source) + '"'));
+        assert.doesNotMatch(formula, /@[A-Z0-9]+@/);
+        files.push("Formula/pdce.rb");
+      }
+      verify(output, files);
     },
   );
 

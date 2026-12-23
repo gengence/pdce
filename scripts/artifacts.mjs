@@ -45,22 +45,32 @@ export function packages(platform) {
   };
 }
 
+export function checksum(dir, name) {
+  const path = join(dir, name);
+  const stat = lstatSync(path);
+  assert(stat.isFile() && stat.size > 0, "Invalid artifact " + name);
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
 export function checksums(dir, files) {
-  return files
-    .map((name) => {
-      const path = join(dir, name);
-      const stat = lstatSync(path);
-      assert(stat.isFile() && stat.size > 0, "Invalid artifact " + name);
-      const hash = createHash("sha256")
-        .update(readFileSync(path))
-        .digest("hex");
-      return hash + "  " + name + "\n";
-    })
-    .join("");
+  return files.map((name) => checksum(dir, name) + "  " + name + "\n").join("");
 }
 
 export function verify(dir, files) {
-  assert.deepEqual(readdirSync(dir).sort(), [...files, "SHA256SUMS"].sort());
+  assert.equal(new Set(files).size, files.length, "Duplicate artifact");
+  const directories = new Map();
+  for (const file of [...files, "SHA256SUMS"]) {
+    let path = dir;
+    for (const name of file.split("/")) {
+      if (!directories.has(path)) directories.set(path, new Set());
+      directories.get(path).add(name);
+      path = join(path, name);
+    }
+  }
+  for (const [path, names] of directories) {
+    assert(lstatSync(path).isDirectory(), "Invalid directory " + path);
+    assert.deepEqual(new Set(readdirSync(path)), names);
+  }
   const manifest = join(dir, "SHA256SUMS");
   assert(lstatSync(manifest).isFile());
   assert.equal(readFileSync(manifest, "utf8"), checksums(dir, files));
