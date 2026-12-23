@@ -256,10 +256,12 @@ Each native job runs Clippy and the Rust tests, then runs the same `pnpm run dis
 | Runner | CLI | Desktop |
 | --- | --- | --- |
 | Ubuntu 24.04 x64 | tar.gz | Debian package |
-| macOS 15 arm64 | tar.gz | zipped app |
+| macOS 26 arm64 | tar.gz | zipped app |
 | Windows Server 2025 x64 | ZIP | NSIS installer |
 
-Local builds print a fresh directory under `target/dist/`. CI retains each platform artifact for seven days. The `unsigned` label means there is no verified publisher. The macOS test app has an ad hoc signature so its bundle integrity can be checked on Apple silicon. It has no Developer ID or notarization. Test the Debian package on Ubuntu 24.04 before assuming compatibility with [other Linux distributions](https://v2.tauri.app/distribute/debian/).
+CI pins runner versions so we can test OS upgrades before using them for release builds. We build the Debian package on Ubuntu 24.04 because [building on a newer distribution can raise the minimum glibc version](https://v2.tauri.app/distribute/debian/#limitations). Test the package on Ubuntu 24.04 before assuming compatibility with other Linux distributions.
+
+Local builds print a fresh directory under `target/dist/`. CI retains each platform artifact for seven days. The `unsigned` label means there is no verified publisher. The macOS test app has an ad hoc signature so its bundle integrity can be checked on Apple silicon. It has no Developer ID or notarization.
 
 For a local CLI-only archive, build the release binary for `x86_64-unknown-linux-musl` or `x86_64-pc-windows-gnu` first, then run `node scripts/package.mjs <target>`. Packaging the Windows target on Linux requires `zip` and `unzip`. This checks the executable format, architecture and archive contents. It cannot confirm the CLI version or behavior without running the binary on its target platform. CD only accepts the native CI packages.
 
