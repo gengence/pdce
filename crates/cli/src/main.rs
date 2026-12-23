@@ -365,10 +365,8 @@ fn range(after: Option<Timestamp>, before: Option<Timestamp>) -> Result<(Id, Opt
     if let (Some(start), Some(end)) = (after, before) {
         anyhow::ensure!(start < end, "--after must be earlier than --before");
     }
-    let after = after.map_or(Id::new(0), |time| {
-        Id::new(bound(time).get().saturating_sub(1))
-    });
-    Ok((after, before.map(bound)))
+    let after = after.map_or(Id::new(0), |time| Id::from_time(time).previous());
+    Ok((after, before.map(Id::from_time)))
 }
 
 fn connect(token: Option<&str>, bot: bool) -> Result<Client> {
@@ -391,15 +389,6 @@ fn store(db: Option<PathBuf>) -> Result<Archive> {
 fn database(db: Option<PathBuf>) -> Result<PathBuf> {
     db.or_else(archive::path)
         .context("cannot find a place for the archive: pass --db or set PDCE_DB")
-}
-
-fn bound(time: Timestamp) -> Id {
-    let millis = u64::try_from(time.as_millisecond()).unwrap_or(0);
-    if millis >= Id::MAX.millis() {
-        Id::MAX
-    } else {
-        Id::from_millis(millis)
-    }
 }
 
 fn moment(text: &str) -> Result<Timestamp, jiff::Error> {
@@ -500,13 +489,11 @@ mod tests {
     #[test]
     fn bounds() {
         let time = moment("2016-04-30T11:18:25.796Z").unwrap();
-        assert_eq!(bound(time).millis(), 1_462_015_105_796);
-        assert_eq!(bound(Timestamp::UNIX_EPOCH), Id::new(0));
         assert_eq!(range(None, None).unwrap(), (Id::new(0), None));
         assert!(range(Some(time), Some(time)).is_err());
         let (after, _) = range(Some(time), None).unwrap();
         let (_, before) = range(None, Some(time)).unwrap();
-        assert_eq!(after.get() + 1, bound(time).get());
-        assert_eq!(before, Some(bound(time)));
+        assert_eq!(after.get() + 1, Id::from_time(time).get());
+        assert_eq!(before, Some(Id::from_time(time)));
     }
 }

@@ -1,5 +1,6 @@
 use std::{fmt, num::ParseIntError, str::FromStr};
 
+use jiff::Timestamp;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, Visitor},
@@ -31,7 +32,28 @@ impl Id {
 
     #[must_use]
     pub const fn from_millis(millis: u64) -> Self {
+        if millis >= Self::MAX.millis() {
+            return Self::MAX;
+        }
         Self(millis.saturating_sub(EPOCH) << SHIFT)
+    }
+
+    #[must_use]
+    pub fn time(self) -> Timestamp {
+        i64::try_from(self.millis())
+            .ok()
+            .and_then(|millis| Timestamp::from_millisecond(millis).ok())
+            .unwrap_or(Timestamp::MAX)
+    }
+
+    #[must_use]
+    pub fn from_time(time: Timestamp) -> Self {
+        Self::from_millis(u64::try_from(time.as_millisecond()).unwrap_or(0))
+    }
+
+    #[must_use]
+    pub const fn previous(self) -> Self {
+        Self(self.0.saturating_sub(1))
     }
 }
 
@@ -101,8 +123,21 @@ mod tests {
     }
 
     #[test]
-    fn underflow() {
+    fn limits() {
         assert_eq!(Id::from_millis(0), Id::new(0));
+        assert_eq!(Id::from_millis(u64::MAX), Id::MAX);
+        assert_eq!(Id::new(0).previous(), Id::new(0));
+        assert_eq!(Id::MAX.previous().get() + 1, Id::MAX.get());
+    }
+
+    #[test]
+    fn times() {
+        let time = Id::new(RAW).time();
+        assert_eq!(time.to_string(), "2016-04-30T11:18:25.796Z");
+        assert_eq!(Id::from_time(time).millis(), MILLIS);
+        assert_eq!(Id::from_time(Timestamp::UNIX_EPOCH), Id::new(0));
+        assert_eq!(Id::from_time(Timestamp::MIN), Id::new(0));
+        assert_eq!(Id::from_time(Timestamp::MAX), Id::MAX);
     }
 
     #[test]

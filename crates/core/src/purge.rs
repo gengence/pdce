@@ -122,12 +122,16 @@ async fn run_until<R: Remover, E>(
 fn classify(result: Result<(), discord::Error>) -> Result<Outcome, discord::Error> {
     match result {
         Ok(()) => Ok(Outcome::Deleted),
-        Err(discord::Error::Api { code: 10008, .. }) => Ok(Outcome::Gone),
         Err(discord::Error::Api {
-            code: 50021,
+            code: discord::Error::UNKNOWN_MESSAGE,
+            ..
+        }) => Ok(Outcome::Gone),
+        Err(discord::Error::Api {
+            code: discord::Error::SYSTEM_MESSAGE,
             message,
             ..
         }) => Ok(Outcome::Failed(message)),
+        Err(error @ discord::Error::Ownership) => Ok(Outcome::Failed(error.to_string())),
         Err(error) => Err(error),
     }
 }
@@ -264,6 +268,10 @@ mod tests {
             classify(api(403, 50021)).unwrap(),
             Outcome::Failed("why".into())
         );
+        assert!(matches!(
+            classify(Err(discord::Error::Ownership)),
+            Ok(Outcome::Failed(_))
+        ));
         assert!(classify(api(404, 10003)).is_err());
         assert!(classify(api(403, 50001)).is_err());
         assert!(classify(api(403, 50013)).is_err());

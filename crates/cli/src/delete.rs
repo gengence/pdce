@@ -118,12 +118,10 @@ pub fn show(archive: &Archive, plan: Option<i64>, list: bool) -> Result<()> {
     let mut out = stdout();
     if list {
         archive.queued(plan, |id, channel, message, content| {
-            let time = i64::try_from(message.millis())
-                .ok()
-                .and_then(|millis| Timestamp::from_millisecond(millis).ok())
-                .map_or_default(|time| format!("{time:.3}"));
+            let time = message.time();
             let text = brief(content.unwrap_or_default());
-            writeln!(out, "{id}\t{channel}\t{message}\t{time}\t{text}").map_err(anyhow::Error::from)
+            writeln!(out, "{id}\t{channel}\t{message}\t{time:.3}\t{text}")
+                .map_err(anyhow::Error::from)
         })?;
         out.flush()?;
         return Ok(());

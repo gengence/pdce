@@ -2,8 +2,8 @@ name: CI
 
 on:
   push:
-    branches: ['**']
-    tags-ignore: ['v**', 'cli-v**', 'desktop-v**']
+    branches: ["**"]
+    tags-ignore: ["v**", "cli-v**", "desktop-v**"]
   pull_request:
   merge_group:
   workflow_call:
@@ -33,9 +33,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type == 'branch' || github.event_name == 'pull_request' }}
 
 env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   validate:
@@ -45,7 +45,7 @@ jobs:
     outputs:
       component: ${{ steps.release.outputs.component }}
       node: ${{ steps.versions.outputs.node }}
-      version: ${{ steps.versions.outputs.version }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -59,9 +59,7 @@ jobs:
           package = json.loads(pathlib.Path("package.json").read_text())
           if package["packageManager"] != "pnpm@" + tools["pnpm"]:
               raise SystemExit("Align the pnpm versions in package.json and .prototools")
-          version = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
           print("node=" + tools["node"])
-          print("version=" + version)
           PY
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -71,19 +69,17 @@ jobs:
         run: node scripts/release.mjs
         env:
           COMPONENT: ${{ inputs.component }}
-          WORKSPACE_VERSION: ${{ steps.versions.outputs.version }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
       - run: pnpm run lint
-      - run: pnpm --dir apps/desktop exec eslint .
-      - run: pnpm --dir apps/desktop exec prettier --check .
-      - run: pnpm --dir apps/desktop exec svelte-check --tsconfig ./tsconfig.json
+      - run: pnpm --dir apps/desktop run lint
+      - run: pnpm --dir apps/desktop run check
       - run: cargo fmt --all --check
       - run: pnpm run test
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
-          arguments: --locked --all-features
+          arguments: --locked
 
   check:
     needs: validate

@@ -2,7 +2,7 @@ mod client;
 mod error;
 mod limit;
 mod model;
-pub mod permission;
+pub(crate) mod permission;
 
 pub(crate) use client::BATCH;
 pub use client::{Client, Token};

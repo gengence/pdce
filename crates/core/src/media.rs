@@ -13,11 +13,16 @@ use tokio::{io::AsyncWriteExt, task::spawn_blocking, time::sleep};
 
 use crate::{
     AGENT, Id, PARALLEL,
-    archive::{self, Archive, PAGE, Wanted},
+    archive::{self, Archive, PAGE},
     discord::{self, Client, Message},
 };
 
 const TRIES: u32 = 3;
+
+struct Wanted {
+    id: Id,
+    url: String,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

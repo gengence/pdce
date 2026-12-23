@@ -63,8 +63,6 @@ pub struct Attachment {
     pub url: String,
     #[serde(default)]
     pub filename: String,
-    #[serde(default)]
-    pub size: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]

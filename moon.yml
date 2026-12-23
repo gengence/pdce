@@ -16,8 +16,15 @@ tasks:
     inputs:
       - "@group(scripts)"
       - "eslint.config.mjs"
+      - ".prettierignore"
+      - "README.md"
+      - "*.yml"
+      - ".github/**/*.yml"
+      - ".moon/*.yml"
+      - ".moon/tasks/**/*.yml"
+      - "crates/*/moon.yml"
   format:
-    command: "prettier --write scripts eslint.config.mjs"
+    command: "pnpm run format"
     preset: "utility"
   test:
     command: "pnpm run test"
@@ -27,9 +34,7 @@ tasks:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/*/Cargo.toml"
-      - "apps/desktop/package.json"
       - "apps/desktop/src-tauri/Cargo.toml"
-      - "apps/desktop/src-tauri/tauri.conf.json"
       - "rust-toolchain.toml"
     options:
       cache: false

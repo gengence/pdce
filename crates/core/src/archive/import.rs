@@ -235,8 +235,8 @@ impl Archive {
         for file in &files {
             if let Some(id) = file["id"].as_str() {
                 self.db.prepare_cached(
-                    "INSERT INTO attachment (id, channel, message, name, size) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT DO NOTHING"
-                )?.execute(params![id, channel, entry.id, file["filename"].as_str().unwrap_or_default()])?;
+                    "INSERT INTO attachment (id, channel, message) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"
+                )?.execute(params![id, channel, entry.id])?;
             }
         }
         Ok(true)

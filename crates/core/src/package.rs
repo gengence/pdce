@@ -288,7 +288,8 @@ impl Package {
         &self.channels
     }
 
-    pub fn messages(&mut self, listing: &Listing) -> Result<Vec<Entry>, Error> {
+    #[cfg(test)]
+    pub(crate) fn messages(&mut self, listing: &Listing) -> Result<Vec<Entry>, Error> {
         let mut entries = Vec::new();
         self.visit(listing, |entry| {
             entries.push(entry);

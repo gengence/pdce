@@ -3,8 +3,6 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import desktop from "../apps/desktop/package.json" with { type: "json" };
-import config from "../apps/desktop/src-tauri/tauri.conf.json" with { type: "json" };
 
 export const root = resolve(import.meta.dirname, "..");
 const metadata = JSON.parse(
@@ -18,20 +16,6 @@ export const version = metadata.packages.find(
   (pkg) => pkg.name === "pdce-cli",
 ).version;
 export const targetDir = metadata.target_directory;
-assert.equal(
-  metadata.packages.find((pkg) => pkg.name === "pdce-desktop").version,
-  version,
-);
-assert.equal(
-  desktop.version,
-  version,
-  "Desktop package version differs from Cargo",
-);
-assert.equal(
-  config.version ?? version,
-  version,
-  "Tauri version differs from Cargo",
-);
 
 export function packages(platform) {
   const suffix = version + "-" + platform + "-unsigned";

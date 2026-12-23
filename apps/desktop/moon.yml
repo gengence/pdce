@@ -22,25 +22,25 @@ fileGroups:
 
 tasks:
   build:
-    command: "vite build"
+    command: "pnpm run build"
     inputs:
       - "@group(sources)"
       - "@group(configs)"
     outputs:
       - "dist"
   typecheck:
-    command: "svelte-check --tsconfig ./tsconfig.json"
+    command: "pnpm run check"
     inputs:
       - "@group(sources)"
       - "@group(configs)"
   lint:
-    script: "eslint . && prettier --check ."
+    command: "pnpm run lint"
     inputs:
       - "@group(sources)"
       - "@group(configs)"
   format:
-    command: "prettier --write ."
+    command: "pnpm run format"
     preset: "utility"
   dev:
-    command: "tauri dev"
+    command: "pnpm run tauri dev"
     preset: "server"

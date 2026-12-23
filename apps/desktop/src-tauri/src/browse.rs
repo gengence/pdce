@@ -177,7 +177,7 @@ pub(super) async fn sync_channels(
         for report in reports {
             outcome.messages += report.messages;
             if let Some(error) = report.error {
-                outcome.failed.push(format!("{} — {error}", report.channel));
+                outcome.failed.push(format!("{}: {error}", report.channel));
             } else {
                 outcome.channels.push(report.channel);
             }

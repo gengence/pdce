@@ -27,7 +27,7 @@
     "active": true,
     "targets": ["app", "deb", "nsis"],
     "category": "Utility",
-    "shortDescription": "Archive and export Discord messages",
+    "shortDescription": "Archive, export, and delete Discord messages",
     "licenseFile": "../../../LICENSE",
     "macOS": {
       "minimumSystemVersion": "11.0"

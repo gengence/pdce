@@ -258,13 +258,27 @@ impl Client {
     }
 
     pub async fn message(&self, channel: Id, message: Id) -> Result<Message, Error> {
-        let path = format!("/channels/{channel}/messages/{message}");
-        self.get(
-            "/channels/{channel}/messages/{message}",
-            channel.get(),
-            &path,
-        )
-        .await
+        if self.bot {
+            let path = format!("/channels/{channel}/messages/{message}");
+            return self
+                .get(
+                    "/channels/{channel}/messages/{message}",
+                    channel.get(),
+                    &path,
+                )
+                .await;
+        }
+        let path = format!("/channels/{channel}/messages?limit=1&around={message}");
+        let page: Vec<Message> = self
+            .get("/channels/{channel}/messages", channel.get(), &path)
+            .await?;
+        page.into_iter()
+            .find(|found| found.id == message)
+            .ok_or_else(|| Error::Api {
+                status: 404,
+                code: Error::UNKNOWN_MESSAGE,
+                message: "Unknown Message".to_owned(),
+            })
     }
 
     pub async fn messages(&self, channel: Id, after: Id) -> Result<Vec<Record<Message>>, Error> {
@@ -407,6 +421,18 @@ struct Fault {
 }
 
 fn judge(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> Verdict {
+    if status == StatusCode::ACCEPTED {
+        let throttle: Throttle = serde_json::from_slice(body).unwrap_or_default();
+        let wait = throttle
+            .retry_after
+            .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+            .filter(|wait| !wait.is_zero())
+            .unwrap_or(PAUSE);
+        return Verdict::Wait {
+            wait,
+            global: false,
+        };
+    }
     if status.is_success() {
         return Verdict::Done;
     }
@@ -487,33 +513,17 @@ mod tests {
         assert!(data["url"].as_str().unwrap().starts_with("wss://"));
     }
 
-    #[tokio::test]
-    async fn simulated_account() {
+    async fn simulate(
+        token: Token,
+        replies: &[(&str, u16, &str)],
+        account: impl AsyncFnOnce(Client),
+    ) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut client = Client::new(&Token::User("simulated".into())).unwrap();
+        let mut client = Client::new(&token).unwrap();
         client.base = format!("http://{}", listener.local_addr().unwrap());
-        let replies = [
-            ("GET /users/@me", 429, r#"{"retry_after":0.01}"#),
-            ("GET /users/@me", 200, r#"{"id":"9","username":"Test"}"#),
-            (
-                "GET /channels/2/messages?limit=100&after=0",
-                200,
-                r#"[{"id":"5"},{"id":"4"}]"#,
-            ),
-            (
-                "GET /channels/2/messages/4",
-                200,
-                r#"{"id":"4","channel_id":"2","author":{"id":"8"}}"#,
-            ),
-            (
-                "GET /channels/2/messages/5",
-                200,
-                r#"{"id":"5","channel_id":"2","author":{"id":"9"}}"#,
-            ),
-            ("DELETE /channels/2/messages/5", 204, ""),
-            ("GET /users/@me/channels", 401, "{}"),
-        ];
+        let header = token.header().unwrap();
+        let expected = format!("authorization: {}", header.to_str().unwrap());
         let server = async {
             for (request, status, body) in replies {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -527,7 +537,7 @@ mod tests {
                     if line.is_empty() {
                         break;
                     }
-                    auth |= line.eq_ignore_ascii_case("authorization: simulated");
+                    auth |= line.eq_ignore_ascii_case(&expected);
                 }
                 assert!(auth);
                 let response = format!(
@@ -537,7 +547,42 @@ mod tests {
                 socket.write_all(response.as_bytes()).await.unwrap();
             }
         };
-        let account = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, account(client));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn simulated_account() {
+        let replies = [
+            ("GET /users/@me", 429, r#"{"retry_after":0.01}"#),
+            ("GET /users/@me", 200, r#"{"id":"9","username":"Test"}"#),
+            (
+                "GET /channels/2/messages?limit=100&after=0",
+                200,
+                r#"[{"id":"5"},{"id":"4"}]"#,
+            ),
+            (
+                "GET /channels/2/messages?limit=1&around=4",
+                200,
+                r#"[{"id":"4","channel_id":"2","author":{"id":"8"}}]"#,
+            ),
+            (
+                "GET /channels/2/messages?limit=1&around=5",
+                200,
+                r#"[{"id":"5","channel_id":"2","author":{"id":"9"}}]"#,
+            ),
+            ("DELETE /channels/2/messages/5", 204, ""),
+            (
+                "GET /channels/2/messages?limit=1&around=5",
+                200,
+                r#"[{"id":"4","channel_id":"2","author":{"id":"8"}}]"#,
+            ),
+            ("GET /users/@me/channels", 401, "{}"),
+        ];
+        simulate(Token::User("simulated".into()), &replies, async |client| {
             let channel = Id::new(2);
             assert_eq!(client.me().await.unwrap().id, Id::new(9));
             let page = client.messages(channel, Id::new(0)).await.unwrap();
@@ -547,13 +592,26 @@ mod tests {
                 Err(Error::Ownership)
             ));
             client.delete(channel, Id::new(5)).await.unwrap();
+            assert!(matches!(
+                client.delete(channel, Id::new(5)).await,
+                Err(Error::Api {
+                    code: Error::UNKNOWN_MESSAGE,
+                    ..
+                })
+            ));
             assert!(matches!(client.dms().await, Err(Error::Unauthorized)));
-        };
-        tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(server, account);
         })
-        .await
-        .unwrap();
+        .await;
+    }
+
+    #[tokio::test]
+    async fn simulated_bot() {
+        let replies = [("GET /channels/2/messages/5", 200, r#"{"id":"5"}"#)];
+        simulate(Token::Bot("simulated".into()), &replies, async |client| {
+            let message = client.message(Id::new(2), Id::new(5)).await.unwrap();
+            assert_eq!(message.id, Id::new(5));
+        })
+        .await;
     }
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
@@ -649,6 +707,17 @@ mod tests {
             judge(StatusCode::OK, &HeaderMap::new(), b"[]"),
             Verdict::Done
         ));
+    }
+
+    #[test]
+    fn unindexed() {
+        for (after, expected) in [(2, Duration::from_secs(2)), (0, PAUSE)] {
+            let body = format!(r#"{{"code":110000,"retry_after":{after}}}"#);
+            assert!(matches!(
+                judge(StatusCode::ACCEPTED, &HeaderMap::new(), body.as_bytes()),
+                Verdict::Wait { wait, global: false } if wait == expected
+            ));
+        }
     }
 
     #[test]

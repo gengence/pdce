@@ -3,7 +3,7 @@ run-name: Candidate for ${{ inputs.component || github.ref_name }} at ${{ github
 
 on:
   push:
-    tags: ['v**', 'cli-v**', 'desktop-v**']
+    tags: ["v**", "cli-v**", "desktop-v**"]
   workflow_dispatch:
     inputs:
       component:

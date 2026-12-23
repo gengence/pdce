@@ -83,7 +83,7 @@ impl<'a, W: Write> Html<'a, W> {
             names: &self.options.names,
             zone: &self.options.zone,
         };
-        let time = post.time().to_zoned_datetime(lookup.zone.clone());
+        let time = post.id.time().to_zoned_datetime(lookup.zone.clone());
         let out = &mut self.out;
         if self.date != Some(time.date()) {
             self.date = Some(time.date());
@@ -121,7 +121,7 @@ impl<'a, W: Write> Html<'a, W> {
         write!(
             out,
             r##"<a href="#m{id}" title="Message {id}"><time datetime="{}">{}</time></a>"##,
-            post.time(),
+            post.id.time(),
             time.strftime("%H:%M:%S")
         )?;
         if post.edited_timestamp.is_some() {

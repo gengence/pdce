@@ -72,7 +72,8 @@ fn import_export_and_review() -> Result<()> {
     assert_eq!(archive.owner()?, Some(Id::new(9)));
     assert_eq!(archive.messages(channel)?, 1);
     assert_eq!(archive.cursor(channel)?, Id::new(0));
-    assert_eq!(archive.wanted(channel)?.len(), 1);
+    let history = archive.history(channel, Id::new(0), None, "")?;
+    assert_eq!(history.items[0].files, ["file.txt"]);
     let raw = r#"{"id":"11","author":{"id":"9"},"content":"live revision"}"#;
     archive.append(channel, &[Record::parse(serde_json::from_str(raw)?)?])?;
     drop(archive);

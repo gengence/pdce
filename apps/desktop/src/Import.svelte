@@ -5,6 +5,7 @@
   import { Input } from "$lib/components/ui/input";
   import FileArchive from "@lucide/svelte/icons/file-archive";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import { snowflake } from "./shared";
 
   let {
     busy,
@@ -17,10 +18,7 @@
   let open = $state(false);
   let account = $state("");
   const id = $derived(account.trim());
-  const invalid = $derived(
-    Boolean(id) &&
-      (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) >= 9223372036854775807n),
-  );
+  const invalid = $derived(Boolean(id) && !snowflake(id));
 
   function choose(folder: boolean) {
     if (busy || invalid) return;

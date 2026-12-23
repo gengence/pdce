@@ -15,7 +15,7 @@ use std::{
 use directories::ProjectDirs;
 use rusqlite::{
     Connection, OptionalExtension, Row, params,
-    types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef},
+    types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Type, ValueRef},
 };
 
 use crate::{
@@ -45,22 +45,14 @@ pub(crate) const PAGE: u32 = 128;
 
 const ELIGIBLE: &str = "coalesce(json_extract(raw, '$.type'), 0) NOT IN (1, 2, 3, 4, 5, 21)";
 
-const MIGRATIONS: [&str; 6] = [SCHEMA, REMOVAL, PREVIEW, ATTACHMENT, FORWARDS, PROFILES];
+const MIGRATIONS: [&str; 1] = [SCHEMA];
 
-const PROFILES: &str = "
+const SCHEMA: &str = "
 CREATE TABLE profile (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     owner INTEGER NOT NULL CHECK (owner > 0)
 ) STRICT;
-CREATE TABLE plan (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    author INTEGER NOT NULL
-) STRICT;
-ALTER TABLE removal ADD COLUMN plan INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX removal_plan ON removal(plan, author, state, channel, id);
-";
 
-const SCHEMA: &str = "
 CREATE TABLE guild (
     id INTEGER PRIMARY KEY,
     raw TEXT NOT NULL
@@ -80,68 +72,41 @@ CREATE TABLE message (
     raw TEXT NOT NULL,
     PRIMARY KEY (channel, id)
 ) STRICT, WITHOUT ROWID;
-";
 
-const REMOVAL: &str = "
+CREATE INDEX message_media ON message (channel, id)
+WHERE json_array_length(raw, '$.attachments') > 0
+   OR json_array_length(raw, '$.message_snapshots') > 0;
+
+CREATE TABLE attachment (
+    id INTEGER PRIMARY KEY,
+    channel INTEGER NOT NULL,
+    message INTEGER NOT NULL,
+    hash BLOB,
+    FOREIGN KEY (channel, message) REFERENCES message (channel, id)
+) STRICT;
+
+CREATE TABLE plan (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    author INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE removal (
     channel INTEGER NOT NULL,
     id INTEGER NOT NULL,
     author INTEGER NOT NULL,
+    plan INTEGER NOT NULL,
     state INTEGER NOT NULL DEFAULT 0,
     detail TEXT,
+    preview TEXT,
     PRIMARY KEY (channel, id)
 ) STRICT, WITHOUT ROWID;
-";
 
-const PREVIEW: &str = "
-ALTER TABLE removal ADD COLUMN preview TEXT;
+CREATE INDEX removal_plan ON removal (plan, author, state, channel, id);
 
 CREATE TABLE label (
     channel INTEGER PRIMARY KEY,
     text TEXT NOT NULL
 ) STRICT;
-";
-
-const ATTACHMENT: &str = "
-CREATE TABLE attachment (
-    id INTEGER PRIMARY KEY,
-    channel INTEGER NOT NULL,
-    message INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    hash BLOB,
-    FOREIGN KEY (channel, message) REFERENCES message (channel, id)
-) STRICT;
-
-CREATE INDEX attachment_pending ON attachment (channel) WHERE hash IS NULL;
-
-INSERT INTO attachment (id, channel, message, name, size)
-SELECT
-    CAST(json_extract(item.value, '$.id') AS INTEGER),
-    message.channel,
-    message.id,
-    coalesce(json_extract(item.value, '$.filename'), ''),
-    coalesce(json_extract(item.value, '$.size'), 0)
-FROM message
-JOIN json_each(message.raw, '$.attachments') AS item
-WHERE json_extract(item.value, '$.id') IS NOT NULL;
-";
-
-const FORWARDS: &str = "
-CREATE INDEX message_media ON message(channel, id)
-WHERE json_array_length(raw, '$.attachments') > 0
-   OR json_array_length(raw, '$.message_snapshots') > 0;
-
-INSERT OR IGNORE INTO attachment (id, channel, message, name, size)
-SELECT CAST(json_extract(item.value, '$.id') AS INTEGER),
-       message.channel, message.id,
-       coalesce(json_extract(item.value, '$.filename'), ''),
-       coalesce(json_extract(item.value, '$.size'), 0)
-FROM message
-JOIN json_each(message.raw, '$.message_snapshots') AS snapshot
-JOIN json_each(snapshot.value, '$.message.attachments') AS item
-WHERE (json_array_length(raw, '$.attachments') > 0 OR json_array_length(raw, '$.message_snapshots') > 0)
-  AND json_extract(item.value, '$.id') IS NOT NULL;
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -234,12 +199,6 @@ pub struct Tally {
     pub deleted: usize,
     pub gone: usize,
     pub failed: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Wanted {
-    pub id: Id,
-    pub url: String,
 }
 
 pub struct Archive {
@@ -423,22 +382,13 @@ impl Archive {
                  SET author = excluded.author, raw = excluded.raw",
             )?;
             let mut attach = tx.prepare_cached(
-                "INSERT INTO attachment (id, channel, message, name, size)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (id) DO UPDATE SET name = excluded.name, size = excluded.size",
+                "INSERT INTO attachment (id, channel, message) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
             )?;
             for message in page {
                 let author = message.data.author.as_ref().map(|author| author.id);
                 insert.execute(params![channel, message.data.id, author, message.raw.get()])?;
                 for attachment in message.data.files() {
-                    let size = i64::try_from(attachment.size).unwrap_or(i64::MAX);
-                    attach.execute(params![
-                        attachment.id,
-                        channel,
-                        message.data.id,
-                        attachment.filename,
-                        size
-                    ])?;
+                    attach.execute([attachment.id, channel, message.data.id])?;
                 }
             }
         }
@@ -471,25 +421,6 @@ impl Archive {
             messages.push(serde_json::from_str(raw)?);
         }
         Ok(messages)
-    }
-
-    pub fn wanted(&self, channel: Id) -> Result<Vec<Wanted>, Error> {
-        let mut wanted = Vec::new();
-        let mut after = Id::new(0);
-        loop {
-            let page = self.media(channel, after, None, PAGE)?;
-            let Some(last) = page.last() else { break };
-            after = last.id;
-            for file in page.iter().flat_map(Message::files) {
-                if file.id.get() != 0 && !file.url.is_empty() && self.kept(file.id)?.is_none() {
-                    wanted.push(Wanted {
-                        id: file.id,
-                        url: file.url.clone(),
-                    });
-                }
-            }
-        }
-        Ok(wanted)
     }
 
     pub fn keep(&self, attachment: Id, hash: &[u8; 32]) -> Result<(), Error> {
@@ -879,10 +810,10 @@ fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<usize> {
 }
 
 impl ToSql for Id {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+    fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
         i64::try_from(self.get())
-            .map(ToSqlOutput::from)
-            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(err.into()))
+            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(err.into()))?
+            .to_sql(target)
     }
 }
 
@@ -1137,10 +1068,13 @@ mod tests {
     }
 
     fn urls(archive: &Archive, channel: u64) -> Vec<(u64, String)> {
-        let wanted = archive.wanted(Id::new(channel)).unwrap();
-        wanted
-            .into_iter()
-            .map(|wanted| (wanted.id.get(), wanted.url))
+        let page = archive
+            .media(Id::new(channel), Id::new(0), None, PAGE)
+            .unwrap();
+        page.iter()
+            .flat_map(Message::files)
+            .filter(|file| archive.kept(file.id).unwrap().is_none())
+            .map(|file| (file.id.get(), file.url.clone()))
             .collect()
     }
 
@@ -1189,44 +1123,6 @@ mod tests {
     }
 
     #[test]
-    fn backfill() {
-        let db = Connection::open_in_memory().unwrap();
-        for sql in [SCHEMA, REMOVAL, PREVIEW] {
-            db.execute_batch(sql).unwrap();
-        }
-        db.pragma_update(None, "user_version", 3).unwrap();
-        db.execute_batch(
-            r#"INSERT INTO channel (id, raw) VALUES (3, '{"id":"3","type":1}');
-               INSERT INTO message (channel, id, raw) VALUES
-               (3, 1, '{"id":"1","attachments":[{"id":"50","filename":"a.png","size":9,"url":"https://a/50"}]}'),
-               (3, 2, '{"id":"2","content":"none"}'),
-               (3, 4, '{"id":"4","attachments":[]}');"#,
-        )
-        .unwrap();
-        let archive = Archive::setup(db, None).unwrap();
-        assert_eq!(urls(&archive, 3), [(50, "https://a/50".to_owned())]);
-    }
-
-    #[test]
-    fn forwarded_backfill() {
-        let db = Connection::open_in_memory().unwrap();
-        for sql in [SCHEMA, REMOVAL, PREVIEW, ATTACHMENT] {
-            db.execute_batch(sql).unwrap();
-        }
-        db.pragma_update(None, "user_version", 4).unwrap();
-        db.execute_batch(
-            r#"INSERT INTO channel (id, raw) VALUES (3, '{"id":"3","type":1}');
-               INSERT INTO message (channel, id, raw) VALUES
-               (3, 1, '{"id":"1","message_snapshots":[{"message":{"attachments":[{"id":"50","filename":"a.png","url":"https://a/50"}]}}]}');"#,
-        ).unwrap();
-        let archive = Archive::setup(db, None).unwrap();
-        assert_eq!(urls(&archive, 3), [(50, "https://a/50".to_owned())]);
-        archive.keep(Id::new(50), &[7; 32]).unwrap();
-        assert_eq!(archive.kept(Id::new(50)).unwrap(), Some([7; 32]));
-        assert_eq!(urls(&archive, 3).len(), 0);
-    }
-
-    #[test]
     fn orphan() {
         let mut archive = seeded();
         assert!(archive.append(Id::new(404), &page([1])).is_err());
@@ -1255,30 +1151,6 @@ mod tests {
         let next = u32::try_from(MIGRATIONS.len()).unwrap() + 1;
         db.pragma_update(None, "user_version", next).unwrap();
         assert!(matches!(Archive::setup(db, None), Err(Error::Newer)));
-    }
-
-    #[test]
-    fn migrate() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(SCHEMA).unwrap();
-        db.execute_batch(REMOVAL).unwrap();
-        db.pragma_update(None, "user_version", 2).unwrap();
-        db.execute("INSERT INTO channel (id, raw) VALUES (3, '{}')", [])
-            .unwrap();
-        db.execute(
-            "INSERT INTO removal (channel, id, author) VALUES (3, 4, 9)",
-            [],
-        )
-        .unwrap();
-        let archive = Archive::setup(db, None).unwrap();
-        assert_eq!(archive.tally().unwrap().len(), 1);
-        assert!(archive.load(Id::new(3)).unwrap().is_some());
-        assert_eq!(
-            archive
-                .enqueue(Id::new(9), Id::new(3), "label", [(Id::new(5), "five")])
-                .unwrap(),
-            1
-        );
     }
 
     fn authored(id: u64, author: u64, kind: u8) -> Record<Message> {

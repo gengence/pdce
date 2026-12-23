@@ -26,7 +26,7 @@ use crate::{
     discord::{Channel, Guild},
 };
 
-pub const VERSION: u32 = 1;
+const VERSION: u32 = 1;
 
 const LENGTH: usize = 120;
 

@@ -54,7 +54,7 @@ impl<'a, W: Write> Csv<'a, W> {
             names: &self.options.names,
             zone: &self.options.zone,
         };
-        let time = post.time();
+        let time = post.id.time();
         let forwarded = post
             .message_snapshots
             .first()

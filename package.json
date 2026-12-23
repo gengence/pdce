@@ -3,7 +3,8 @@
   "private": true,
   "license": "GPL-3.0-or-later",
   "scripts": {
-    "lint": "eslint scripts eslint.config.mjs && prettier --check scripts eslint.config.mjs",
+    "lint": "eslint scripts eslint.config.mjs && prettier --check .",
+    "format": "prettier --write .",
     "test": "node --test \"scripts/**/*.test.mjs\"",
     "dist": "node scripts/package.mjs --build"
   },

@@ -26,7 +26,9 @@ export function selection(ref, requested) {
 }
 
 if (import.meta.main) {
-  assert.equal(version, process.env.WORKSPACE_VERSION);
   const component = selection(process.env.GITHUB_REF, process.env.COMPONENT);
-  appendFileSync(process.env.GITHUB_OUTPUT, "component=" + component + "\n");
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    "component=" + component + "\nversion=" + version + "\n",
+  );
 }

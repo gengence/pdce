@@ -2,7 +2,13 @@
   import { invoke } from "@tauri-apps/api/core";
   import type { Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { filter, tally, type Account, type Selection } from "./shared";
+  import {
+    filter,
+    snowflake,
+    tally,
+    type Account,
+    type Selection,
+  } from "./shared";
   import { Button } from "$lib/components/ui/button";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import * as Dialog from "$lib/components/ui/dialog";
@@ -109,14 +115,7 @@
       selection = { listed: [...checked] };
     } else if (mode === "manual") {
       const channels = [...new Set(manual.trim().split(/[\s,]+/))];
-      if (
-        channels.some(
-          (id) =>
-            !/^\d{1,20}$/.test(id) ||
-            BigInt(id) <= 0n ||
-            BigInt(id) > 9223372036854775807n,
-        )
-      ) {
+      if (!channels.every(snowflake)) {
         error = "Enter numeric channel IDs separated by commas or spaces.";
         return;
       }
