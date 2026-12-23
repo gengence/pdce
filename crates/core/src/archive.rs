@@ -1223,7 +1223,7 @@ mod tests {
         assert_eq!(urls(&archive, 3), [(50, "https://a/50".to_owned())]);
         archive.keep(Id::new(50), &[7; 32]).unwrap();
         assert_eq!(archive.kept(Id::new(50)).unwrap(), Some([7; 32]));
-        assert!(urls(&archive, 3).is_empty());
+        assert_eq!(urls(&archive, 3).len(), 0);
     }
 
     #[test]

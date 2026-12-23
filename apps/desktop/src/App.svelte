@@ -283,8 +283,10 @@
         aria-label="Reload archive"
         title="Reload archive"
         disabled={busy}
-        onclick={() => run("Loading archive…", load)}><RefreshCw /></Button
+        onclick={() => run("Loading archive…", load)}
       >
+        <RefreshCw />
+      </Button>
       <Sync {busy} {credentials} account={{ token, bot }} {sync} />
     </header>
     <div class="flex flex-col gap-2 p-3 pb-1">
@@ -311,8 +313,10 @@
           size="xs"
           disabled={busy || !shown.length}
           onclick={toggle}
-          >{all ? "Clear" : "Select"} {search ? "results" : "all"}</Button
         >
+          {all ? "Clear" : "Select"}
+          {search ? "results" : "all"}
+        </Button>
       </div>
       {#if hidden > 0}
         <div
@@ -323,8 +327,10 @@
             variant="ghost"
             size="xs"
             disabled={busy}
-            onclick={() => (selected = [])}>Clear all</Button
+            onclick={() => (selected = [])}
           >
+            Clear all
+          </Button>
         </div>
       {/if}
     </div>
@@ -346,9 +352,9 @@
                 disabled={busy}
               />
               <span class="min-w-0 flex-1 truncate">{entry.label}</span>
-              <span class="text-xs text-muted-foreground tabular-nums"
-                >{entry.messages.toLocaleString()}</span
-              >
+              <span class="text-xs text-muted-foreground tabular-nums">
+                {entry.messages.toLocaleString()}
+              </span>
             </label>
             <Button
               variant="ghost"
@@ -356,29 +362,31 @@
               title="Browse archived messages"
               aria-label={"Browse messages in " + entry.label}
               disabled={busy || invalid || !entry.messages}
-              onclick={() => (reading = entry)}><BookOpen /></Button
+              onclick={() => (reading = entry)}
             >
+              <BookOpen />
+            </Button>
           </div>
         {:else}
           {#if !busy}
             <Empty.Root class="p-4">
               <Empty.Header>
-                <Empty.Title class="text-sm"
-                  >{entries.length ? "No matches" : "No channels"}</Empty.Title
-                >
+                <Empty.Title class="text-sm">
+                  {entries.length ? "No matches" : "No channels"}
+                </Empty.Title>
                 {#if !entries.length}
-                  <Empty.Description
-                    >Import a package or sync channels to add them.</Empty.Description
-                  >
+                  <Empty.Description>
+                    Import a package or sync channels to add them.
+                  </Empty.Description>
                 {/if}
               </Empty.Header>
             </Empty.Root>
           {/if}
         {/each}
         {#if shown.length > visible}
-          <Button variant="ghost" size="sm" onclick={() => (visible += 100)}
-            >Show more ({shown.length - visible} left)</Button
-          >
+          <Button variant="ghost" size="sm" onclick={() => (visible += 100)}>
+            Show more ({shown.length - visible} left)
+          </Button>
         {/if}
       </div>
     </ScrollArea>
@@ -417,11 +425,9 @@
                 value={format}
                 onValueChange={(value) => (format = value as Format)}
               >
-                <Select.Trigger id="format" class="w-full"
-                  >{formats.find(
-                    ([value]) => value === format,
-                  )?.[1]}</Select.Trigger
-                >
+                <Select.Trigger id="format" class="w-full">
+                  {formats.find(([value]) => value === format)?.[1]}
+                </Select.Trigger>
                 <Select.Content>
                   {#each formats as [value, title] (value)}
                     <Select.Item {value} label={title} />
@@ -437,11 +443,9 @@
                   value={media}
                   onValueChange={(value) => (media = value as Media)}
                 >
-                  <Select.Trigger id="media" class="w-full"
-                    >{choices.find(
-                      ([value]) => value === media,
-                    )?.[1]}</Select.Trigger
-                  >
+                  <Select.Trigger id="media" class="w-full">
+                    {choices.find(([value]) => value === media)?.[1]}
+                  </Select.Trigger>
                   <Select.Content>
                     {#each choices as [value, title] (value)}
                       <Select.Item {value} label={title} />
@@ -474,9 +478,9 @@
               </div>
             </div>
             {#if invalid || dateError}
-              <Field.Error
-                >{invalid ? "From is after Through" : dateError}</Field.Error
-              >
+              <Field.Error>
+                {invalid ? "From is after Through" : dateError}
+              </Field.Error>
             {/if}
           </Field.Field>
           <div class="flex items-center justify-between">
@@ -491,8 +495,10 @@
               onclick={() => {
                 from = "";
                 through = "";
-              }}>Clear dates</Button
+              }}
             >
+              Clear dates
+            </Button>
           </div>
           {#if deleting}
             <Field.Field orientation="horizontal">
@@ -509,9 +515,9 @@
                 bind:value={limit}
               />
               {#if badLimit}
-                <Field.Error
-                  >Whole number from 1 to {U32_MAX.toLocaleString()}</Field.Error
-                >
+                <Field.Error>
+                  Whole number from 1 to {U32_MAX.toLocaleString()}
+                </Field.Error>
               {/if}
             </Field.Field>
           {/if}
@@ -527,16 +533,16 @@
       >
         {#if error}<span class="text-destructive">{error}</span>
         {:else if busy}
-          <span class="flex items-center gap-2 text-muted-foreground"
-            ><Spinner />{status}</span
-          >
+          <span class="flex items-center gap-2 text-muted-foreground">
+            <Spinner />{status}
+          </span>
         {:else if notice}
           {notice}
           {#if failures.length}
             <details class="mt-1">
-              <summary class="cursor-pointer text-destructive"
-                >{tally(failures.length, "channel")} failed</summary
-              >
+              <summary class="cursor-pointer text-destructive">
+                {tally(failures.length, "channel")} failed
+              </summary>
               {#each failures as failure (failure)}<p
                   class="text-muted-foreground"
                 >
@@ -556,9 +562,9 @@
         {/if}
       </div>
       {#if importing}
-        <Button variant="outline" disabled={stopping} onclick={cancelImport}
-          >{stopping ? "Stopping…" : "Cancel import"}</Button
-        >
+        <Button variant="outline" disabled={stopping} onclick={cancelImport}>
+          {stopping ? "Stopping…" : "Cancel import"}
+        </Button>
       {:else if deleting}
         <Delete
           disabled={busy ||
@@ -582,8 +588,10 @@
             total === null ||
             invalid ||
             Boolean(dateError)}
-          onclick={save}>Export</Button
+          onclick={save}
         >
+          Export
+        </Button>
       {/if}
     </footer>
   </main>

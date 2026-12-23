@@ -550,7 +550,7 @@ mod tests {
                 .plan(Id::new(9), &scope, Id::new(0), None, Some(&mut package))
                 .is_err()
         );
-        assert!(archive.pending(Id::new(9), None).unwrap().is_empty());
+        assert_eq!(archive.pending(Id::new(9), None).unwrap().len(), 0);
         assert!(archive.import(&mut package, None, |_, _| {}).is_err());
         assert_eq!(archive.owner().unwrap(), None);
         assert_eq!(archive.messages(Id::new(100)).unwrap(), 0);

@@ -84,9 +84,7 @@ impl<'a, W: Write> Csv<'a, W> {
             .write_record([
                 post.id.to_string().as_str(),
                 &stamp(time, &self.options.zone, "%Y-%m-%dT%H:%M:%S%.3f%:z"),
-                &author
-                    .map(|author| author.id.to_string())
-                    .unwrap_or_default(),
+                &author.map_or_default(|author| author.id.to_string()),
                 &cell(author.map_or("", |author| &*author.username)),
                 &cell(&content),
                 &cell(&attachments),

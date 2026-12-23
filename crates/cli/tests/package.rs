@@ -93,7 +93,7 @@ fn import_export_and_review() -> Result<()> {
     assert_eq!(page[0].content, "live revision");
     assert_eq!(page[1].files, ["file.txt"]);
     assert_eq!(page[2].files, ["private.txt"]);
-    assert!(Archive::open(&db)?.tally()?.is_empty());
+    assert_eq!(Archive::open(&db)?.tally()?.len(), 0);
     fs::write(root.join("Account/user.json"), r#"{"id":"8"}"#)?;
     assert!(!cli(root).args(["import", "."]).output()?.status.success());
     assert!(Archive::open(&db)?.bind(Id::new(8)).is_err());
@@ -107,7 +107,7 @@ fn assert_rollback(root: &Path) -> Result<()> {
     ] {
         assert!(!cli(root).args(args).output()?.status.success());
         let archive = Archive::open(&root.join("archive.db"))?;
-        assert!(archive.tally()?.is_empty());
+        assert_eq!(archive.tally()?.len(), 0);
         assert!(archive.load(Id::new(10))?.is_none());
         assert_eq!(archive.owner()?, None);
     }
@@ -189,7 +189,7 @@ fn isolated_plans() -> Result<()> {
             .success()
     );
     assert_eq!(archive.tally()?.len(), 1);
-    assert!(archive.planned(author, 2, None)?.is_empty());
+    assert_eq!(archive.planned(author, 2, None)?.len(), 0);
     assert_eq!(archive.planned(author, 1, None)?.len(), 1);
     Ok(())
 }

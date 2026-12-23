@@ -378,6 +378,7 @@ mod tests {
         async fn refresh(&self, channel: Id, message: Id) -> Result<Option<Message>, Error> {
             assert_eq!(channel, Id::new(1));
             self.refreshed.set(self.refreshed.get() + 1);
+            tokio::task::yield_now().await;
             if self.unauthorized {
                 return Err(discord::Error::Unauthorized.into());
             }

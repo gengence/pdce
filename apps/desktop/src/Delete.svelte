@@ -172,9 +172,9 @@
 
 <div class="flex gap-2">
   {#if owner}
-    <Button variant="outline" {disabled} onclick={() => review(true)}
-      >Preview offline</Button
-    >
+    <Button variant="outline" {disabled} onclick={() => review(true)}>
+      Preview offline
+    </Button>
   {/if}
   <Button {disabled} onclick={() => review(false)}>Review</Button>
 </div>
@@ -226,9 +226,9 @@
         {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
       </div>
       <Dialog.Footer>
-        <Button variant="outline" onclick={cancel} disabled={stopping}
-          >Stop</Button
-        >
+        <Button variant="outline" onclick={cancel} disabled={stopping}>
+          Stop
+        </Button>
       </Dialog.Footer>
     {:else if error}
       <p class="text-destructive" role="alert">{error}</p>
@@ -268,25 +268,27 @@
     {:else}
       <div class="grid gap-2">
         <div class="flex items-center justify-end gap-1">
-          <span class="mr-1 text-muted-foreground tabular-nums"
-            >{offset + 1}–{offset + plan.items.length} of {plan.total}</span
-          >
+          <span class="mr-1 text-muted-foreground tabular-nums">
+            {offset + 1}–{offset + plan.items.length} of {plan.total}
+          </span>
           <Button
             variant="outline"
             size="icon-sm"
             aria-label="Previous page"
             disabled={loading || !offset}
             onclick={() => plan && page(offset - plan.size)}
-            ><ChevronLeft /></Button
           >
+            <ChevronLeft />
+          </Button>
           <Button
             variant="outline"
             size="icon-sm"
             aria-label="Next page"
             disabled={loading || offset + plan.size >= plan.total}
             onclick={() => plan && page(offset + plan.size)}
-            ><ChevronRight /></Button
           >
+            <ChevronRight />
+          </Button>
         </div>
         <ScrollArea class="h-[min(24rem,calc(100dvh-22rem))] rounded-lg border">
           {#key offset}
@@ -300,11 +302,12 @@
                   <span
                     class="text-xs text-muted-foreground"
                     title={item.channel + " / " + item.id}
-                    ><span class="font-medium text-foreground"
-                      >{labels.get(item.channel) || item.channel}</span
-                    >
-                    · {time.format(item.time)}{dates.utc ? " UTC" : ""}</span
                   >
+                    <span class="font-medium text-foreground">
+                      {labels.get(item.channel) || item.channel}
+                    </span>
+                    · {time.format(item.time)}{dates.utc ? " UTC" : ""}
+                  </span>
                   {#if item.content}<p class="break-words whitespace-pre-wrap">
                       {item.content}
                     </p>{/if}
@@ -327,9 +330,9 @@
         <Dialog.Footer><Button onclick={cancel}>Done</Button></Dialog.Footer>
       {:else}
         <Field.Field>
-          <Field.Label for="confirm"
-            >Type {plan.total} to permanently delete these messages from Discord</Field.Label
-          >
+          <Field.Label for="confirm">
+            Type {plan.total} to permanently delete these messages from Discord
+          </Field.Label>
           <Input
             id="confirm"
             inputmode="numeric"
@@ -339,14 +342,16 @@
           />
         </Field.Field>
         <Dialog.Footer>
-          <Button variant="outline" onclick={cancel} disabled={loading}
-            >Cancel</Button
-          >
+          <Button variant="outline" onclick={cancel} disabled={loading}>
+            Cancel
+          </Button>
           <Button
             variant="destructive"
             disabled={loading || answer !== String(plan.total)}
-            onclick={apply}>Delete</Button
+            onclick={apply}
           >
+            Delete
+          </Button>
         </Dialog.Footer>
       {/if}
     {/if}

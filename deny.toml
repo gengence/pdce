@@ -1,11 +1,7 @@
 [graph]
 all-features = true
 
-[advisories]
-version = 2
-
 [licenses]
-version = 2
 exceptions = [
     { name = "comrak", allow = ["BSD-2-Clause"] },
     { name = "finl_unicode", allow = ["Unicode-DFS-2016"] },

@@ -62,18 +62,18 @@
       {#if invalid}
         <Field.Error>Enter a valid numeric Discord account ID.</Field.Error>
       {:else}
-        <Field.Description
-          >Only needed if the package omits account details.</Field.Description
-        >
+        <Field.Description>
+          Only needed if the package omits account details.
+        </Field.Description>
       {/if}
     </Field.Field>
     <Dialog.Footer>
-      <Button variant="outline" disabled={invalid} onclick={() => choose(true)}
-        ><FolderOpen />Choose folder</Button
-      >
-      <Button disabled={invalid} onclick={() => choose(false)}
-        ><FileArchive />Choose ZIP</Button
-      >
+      <Button variant="outline" disabled={invalid} onclick={() => choose(true)}>
+        <FolderOpen />Choose folder
+      </Button>
+      <Button disabled={invalid} onclick={() => choose(false)}>
+        <FileArchive />Choose ZIP
+      </Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

@@ -121,8 +121,7 @@ pub fn show(archive: &Archive, plan: Option<i64>, list: bool) -> Result<()> {
             let time = i64::try_from(message.millis())
                 .ok()
                 .and_then(|millis| Timestamp::from_millisecond(millis).ok())
-                .map(|time| format!("{time:.3}"))
-                .unwrap_or_default();
+                .map_or_default(|time| format!("{time:.3}"));
             let text = brief(content.unwrap_or_default());
             writeln!(out, "{id}\t{channel}\t{message}\t{time}\t{text}").map_err(anyhow::Error::from)
         })?;

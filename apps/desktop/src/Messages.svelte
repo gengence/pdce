@@ -85,9 +85,9 @@
         bind:value={query}
       />
       {#if search}
-        <Button type="button" variant="ghost" onclick={() => find("")}
-          >Clear</Button
-        >
+        <Button type="button" variant="ghost" onclick={() => find("")}>
+          Clear
+        </Button>
       {/if}
       <Button type="submit" disabled={!page && !error}>Search</Button>
     </form>
@@ -130,19 +130,23 @@
       <Button
         variant="outline"
         disabled={!cursors.length || (!page && !error)}
-        onclick={() => cursors.pop()}>Newer</Button
+        onclick={() => cursors.pop()}
       >
-      <span class="text-sm text-muted-foreground"
-        >Page {cursors.length + 1}</span
-      >
+        Newer
+      </Button>
+      <span class="text-sm text-muted-foreground">
+        Page {cursors.length + 1}
+      </span>
       <Button
         variant="outline"
         disabled={!page?.more}
         onclick={() => {
           const last = page?.items.at(-1);
           if (last) cursors.push(last.id);
-        }}>Older</Button
+        }}
       >
+        Older
+      </Button>
     </div>
   </Dialog.Content>
 </Dialog.Root>

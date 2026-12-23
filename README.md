@@ -280,10 +280,13 @@ When the selection includes the CLI, the smoke test runs the extracted executabl
 | Runner | CLI | Desktop |
 | --- | --- | --- |
 | Ubuntu 24.04 x64 | tar.gz | Debian package |
+| Ubuntu 26.04 x64 | Tested, not uploaded | Tested, not uploaded |
+| macOS 15 arm64 | Tested, not uploaded | Tested, not uploaded |
 | macOS 26 arm64 | tar.gz | zipped app |
+| macOS 27 arm64 | Tested, not uploaded | Tested, not uploaded |
 | Windows Server 2025 x64 | ZIP | NSIS installer |
 
-CI pins runner versions so we can test OS upgrades before using them for release builds. We build the Debian package on Ubuntu 24.04 because [building on a newer distribution can raise the minimum glibc version](https://v2.tauri.app/distribute/debian/#limitations). Test the package on Ubuntu 24.04 before assuming compatibility with other Linux distributions.
+CI pins runner versions so we can test OS upgrades before using them for release builds. The Ubuntu 26.04, macOS 15 and macOS 27 jobs run the same checks and packaging, but release candidates use the Ubuntu 24.04 and macOS 26 builds. GitHub's runner label for macOS 27 is `xcode-27`. We build the Debian package on Ubuntu 24.04 because [building on a newer distribution can raise the minimum glibc version](https://v2.tauri.app/distribute/debian/#limitations). Test the package on Ubuntu 24.04 before assuming compatibility with other Linux distributions.
 
 Local builds print a fresh directory under `target/dist/`. CI retains each platform artifact for seven days. The `unsigned` label means there is no verified publisher. The macOS test app has an ad hoc signature so its bundle integrity can be checked on Apple silicon. It has no Developer ID or notarization.
 
