@@ -1,12 +1,19 @@
 name: CD
+run-name: Candidate for ${{ inputs.component || github.ref_name }} at ${{ github.sha }}
 
 on:
   push:
-    tags: ['v**']
+    tags: ['v**', 'cli-v**', 'desktop-v**']
   workflow_dispatch:
     inputs:
+      component:
+        description: Packages to include in the candidate
+        type: choice
+        options: [both, cli, desktop]
+        default: both
+        required: true
       large:
-        description: Test a million messages on each platform
+        description: Test a million messages per platform when packaging the CLI
         type: boolean
         default: false
       public:
@@ -22,6 +29,7 @@ jobs:
     if: github.event.deleted != true
     uses: ./.github/workflows/CI.yml
     with:
+      component: ${{ inputs.component || '' }}
       large: ${{ inputs.large || false }}
       public: ${{ inputs.public || false }}
 
@@ -38,15 +46,17 @@ jobs:
           node-version: ${{ needs.ci.outputs.node }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: pdce-*-unsigned
+          pattern: pdce-${{ needs.ci.outputs.component }}-*-unsigned
           path: target/downloads
           digest-mismatch: error
-      - run: node scripts/candidate.mjs
+      - run: node scripts/candidate.mjs "$COMPONENT"
+        env:
+          COMPONENT: ${{ needs.ci.outputs.component }}
       - run: sha256sum --strict --check SHA256SUMS
         working-directory: target/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pdce-${{ needs.ci.outputs.version }}-${{ github.sha }}-candidate
+          name: pdce-${{ needs.ci.outputs.component }}-${{ needs.ci.outputs.version }}-${{ github.sha }}-candidate
           path: target/candidate/
           if-no-files-found: error
           compression-level: 0

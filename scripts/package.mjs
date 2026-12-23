@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import {
-  checksums,
-  packages,
-  targetDir,
-  verify,
-  version,
-} from "./artifacts.mjs";
+import { execFileSync, execSync } from "node:child_process";
+import { parseArgs } from "node:util";
 import {
   appendFileSync,
   copyFileSync,
@@ -20,27 +14,53 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  checksums,
+  packages,
+  targetDir,
+  verify,
+  version,
+} from "./artifacts.mjs";
+import { components } from "./release.mjs";
 
-const target = process.argv[2];
+const { values, positionals } = parseArgs({
+  options: { build: { type: "boolean" } },
+  allowPositionals: true,
+});
+assert(positionals.length <= 1, "Expected one component or CLI target");
+const [choice = "both"] = positionals;
 const platforms = {
   "x86_64-pc-windows-gnu": "windows-x64-gnu",
   "x86_64-unknown-linux-musl": "linux-x64-musl",
 };
-assert(
-  process.argv.length === 2 ||
-    (process.argv.length === 3 && Object.hasOwn(platforms, target)),
-  "Expected a supported CLI target or no arguments for native packages",
-);
+const target = Object.hasOwn(platforms, choice) ? choice : undefined;
+assert(!target || !values.build, "Build cross-target CLIs separately");
+const selected = components(target ? "cli" : choice);
 const native = { darwin: "macos", win32: "windows", linux: "linux" }[
   process.platform
 ];
 assert(native, "Unsupported platform " + process.platform);
 const platform = target ? platforms[target] : native + "-" + process.arch;
-const { suffix, cli, desktop } = packages(platform);
+const names = packages(platform);
+const { suffix, cli, desktop } = names;
 const root = join(targetDir, target ?? "", "release");
 const bundle = join(root, "bundle");
 const dist = join(targetDir, "dist");
-const files = target ? [cli] : [cli, desktop];
+const files = selected.map((component) => names[component]);
+if (values.build) {
+  if (selected.includes("cli"))
+    execFileSync(
+      "cargo",
+      ["build", "--release", "--locked", "-p", "pdce-cli"],
+      {
+        stdio: "inherit",
+      },
+    );
+  if (selected.includes("desktop"))
+    execSync("pnpm --dir apps/desktop tauri build --ci --no-sign -- --locked", {
+      stdio: "inherit",
+    });
+}
 mkdirSync(dist, { recursive: true });
 const output = mkdtempSync(join(dist, suffix + "-"));
 const stage = mkdtempSync(join(tmpdir(), "pdce-package-"));
@@ -101,7 +121,6 @@ function packageCli() {
   if (target) verifyTarget(join(stage, executable), windows);
   const path = join(output, cli);
   const contents = [executable, "LICENSE", "README.md"];
-  mkdirSync(unpacked);
   if (windows && native === "linux") {
     execFileSync("zip", ["-q", path, ...contents], { cwd: stage });
     execFileSync("unzip", ["-q", path, "-d", unpacked]);
@@ -187,8 +206,9 @@ function packageWindows() {
 }
 
 try {
-  packageCli();
-  if (!target) {
+  mkdirSync(unpacked);
+  if (selected.includes("cli")) packageCli();
+  if (selected.includes("desktop")) {
     if (native === "macos") packageMacos();
     else if (native === "linux") packageLinux();
     else packageWindows();

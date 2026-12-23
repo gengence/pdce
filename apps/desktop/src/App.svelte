@@ -29,7 +29,7 @@
   const formats = [
     ["html", "HTML"],
     ["json", "JSON"],
-    ["text", "Text"],
+    ["text", "TXT"],
     ["csv", "CSV"],
   ] as const;
   const choices = [
@@ -53,7 +53,7 @@
   const badLimit = $derived(
     Boolean(limit) && (!/^[1-9]\d*$/.test(limit) || Number(limit) > U32_MAX),
   );
-  let format = $state<Format>("html");
+  let format = $state<Format>("json");
   let media = $state<Media>("links");
   let utc = $state(false);
   let token = $state("");

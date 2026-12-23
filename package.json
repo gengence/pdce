@@ -5,7 +5,7 @@
   "scripts": {
     "lint": "eslint scripts eslint.config.mjs && prettier --check scripts eslint.config.mjs",
     "test": "node --test \"scripts/**/*.test.mjs\"",
-    "dist": "cargo build --release --locked -p pdce-cli && pnpm --dir apps/desktop tauri build --ci --no-sign -- --locked && node scripts/package.mjs"
+    "dist": "node scripts/package.mjs --build"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

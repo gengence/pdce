@@ -236,6 +236,8 @@ The moon projects are `core`, `cli`, `tauri` (the desktop backend), `desktop` (t
 | `moon run root:format` | Format repository scripts |
 | `moon run root:test` | Check version alignment, download verification and candidate assembly in a Git checkout |
 | `moon run root:package` | Build and test the native CLI and desktop packages on the current platform |
+| `pnpm run dist cli` | Build, package and smoke-test only the native CLI |
+| `pnpm run dist desktop` | Build and verify only the native desktop bundle |
 | `moon run :format` | Format Rust, frontend and script sources |
 | `cargo run --locked -p pdce-cli -- --help` | Run the CLI |
 
@@ -245,13 +247,23 @@ For manual testing, set `PDCE_DB` to a disposable database outside the build dir
 
 ### Testing release builds
 
-The [CI workflow](.github/workflows/CI.yml) runs on branch pushes, pull requests, merge queue checks and pushes of tags that do not start with `v`. The [CD workflow](.github/workflows/CD.yml) handles tags starting with `v` and [manual runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow). CD calls CI at the same commit. Once all three platforms pass, CD assembles an unsigned candidate from the artifacts produced in that run.
+The CLI and desktop app share one workspace version. Choose which packages to distribute for each version. A component can skip versions. For example, a desktop fix can ship as 0.2.1 while CLI users stay on 0.2.0. Use a new version for the next release from a different commit. Choose `both` for changes to shared behavior or the archive schema, and test compatibility with the previous release of each app.
+
+| CD selection | Example tag | Local build | Candidate downloads |
+| --- | --- | --- | --- |
+| `both` (default) | `v0.2.1` | `pnpm run dist` | Three CLI archives and three desktop bundles |
+| `cli` | `cli-v0.2.1` | `pnpm run dist cli` | Three CLI archives |
+| `desktop` | `desktop-v0.2.1` | `pnpm run dist desktop` | Three desktop bundles |
+
+The [CI workflow](.github/workflows/CI.yml) packages both applications on branch pushes, pull requests, merge queue checks and other tag pushes. The [CD workflow](.github/workflows/CD.yml) handles tags starting with `v`, `cli-v` or `desktop-v` and [manual runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow). It calls CI at the same commit. A release tag must match the workspace version exactly. A manual run against a release tag must select the same component as the tag.
 
 Both workflows use read-only repository access and run without signing credentials or Discord tokens. Neither publishes a GitHub Release.
 
 Validation checks the version pins, formatting, frontend, packaging tests and dependency policies. Run `pnpm audit --audit-level high` and [`cargo deny --locked check`](https://embarkstudios.github.io/cargo-deny/) locally to reproduce the dependency checks. Update the pnpm pin in both `.prototools` and `package.json` together, then refresh `pnpm-lock.yaml`. CI reads the Node.js pin from `.prototools` and rustup reads `rust-toolchain.toml`.
 
-Each native job runs Clippy and the Rust tests, then runs the same `pnpm run dist` command as `moon run root:package`. It builds both binaries with the lockfiles, packages them and runs the extracted CLI against a disposable archive. The default smoke test checks that the CSV import adds 5,000 messages and that reimporting them from JSON recognizes all 5,000 as already archived. It also verifies an offline export and checks deletion plans from the archive and package. It never applies a plan. Test an existing CLI directly with `node scripts/smoke.mjs target/release/pdce 1000000`.
+Every selection runs the same workspace checks. After validation, each native job runs Clippy and the Rust tests, builds only the selected release binaries with the lockfiles, verifies the packages and writes `SHA256SUMS` for those files.
+
+When the selection includes the CLI, the smoke test runs the extracted executable against a disposable archive. It checks that the CSV import adds 5,000 messages and that reimporting them from JSON recognizes all 5,000 as already archived. It also verifies an offline export and checks deletion plans from the archive and package. It never applies a plan. Test an existing CLI directly with `node scripts/smoke.mjs target/release/pdce 1000000`.
 
 | Runner | CLI | Desktop |
 | --- | --- | --- |
@@ -263,13 +275,13 @@ CI pins runner versions so we can test OS upgrades before using them for release
 
 Local builds print a fresh directory under `target/dist/`. CI retains each platform artifact for seven days. The `unsigned` label means there is no verified publisher. The macOS test app has an ad hoc signature so its bundle integrity can be checked on Apple silicon. It has no Developer ID or notarization.
 
-For a local CLI-only archive, build the release binary for `x86_64-unknown-linux-musl` or `x86_64-pc-windows-gnu` first, then run `node scripts/package.mjs <target>`. Packaging the Windows target on Linux requires `zip` and `unzip`. This checks the executable format, architecture and archive contents. It cannot confirm the CLI version or behavior without running the binary on its target platform. CD only accepts the native CI packages.
+For a cross-compiled CLI archive, build the release binary for `x86_64-unknown-linux-musl` or `x86_64-pc-windows-gnu` first, then run `node scripts/package.mjs <target>`. Packaging the Windows target on Linux requires `zip` and `unzip`. This checks the executable format, architecture and archive contents. It cannot confirm the CLI version or behavior without running the binary on its target platform. CD only accepts the native CI packages.
 
 ### Checking a release candidate
 
 1. Keep the workspace version in `Cargo.toml` and the version in `apps/desktop/package.json` aligned. Tauri inherits the Cargo version. Refresh the lockfiles after version changes.
-2. Open **Actions → CD → Run workflow** and select the revision. Enable the million-message test for a release candidate. The optional public check contacts only the Discord gateway discovery endpoint and CDN without authentication. Account operations use a local simulation.
-3. Download the candidate from the CD run. Pushing a matching version tag such as `v0.1.0` also starts CD with the default test options. A mismatched `v` tag fails validation. The candidate contains six downloads, the source archive from the same commit, `REVISION` and `SHA256SUMS`. It expires after 14 days.
+2. Once the workflow is on the default branch, open **Actions → CD → Run workflow** and select the revision and component. Enable the million-message test when including the CLI. The optional public check contacts only the Discord gateway discovery endpoint and CDN without authentication. Account operations use a local simulation. Pushing one of the release tags above also starts CD with the default test options.
+3. Download `pdce-<component>-<version>-<commit>-candidate` from the CD run. CD verifies the selected packages and their checksums on all three platforms before assembly. The candidate includes the downloads listed above, the source archive from the same commit, `REVISION` and `SHA256SUMS`. It expires after 14 days.
 4. Compare `REVISION` with the intended commit in the workflow run. In the extracted directory run `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux. On Windows compare `Get-FileHash -Algorithm SHA256` results with the manifest. A checksum detects changed files but cannot authenticate their publisher.
 5. Test launch, import, search, export and offline deletion preview on each target OS with a disposable archive. If a check fails, discard the candidate and run the workflow again from the corrected revision.
 
@@ -277,9 +289,9 @@ For a local CLI-only archive, build the release binary for `x86_64-unknown-linux
 
 Keep signing credentials in a protected release environment or the signing machine's credential store. Never add them to a pull request workflow, a data package or the repository. Build from the reviewed commit in a clean checkout. The test packaging command disables publisher signing and labels every download unsigned.
 
-1. **macOS** — Enroll in the Apple Developer Program and create a Developer ID Application certificate with its private key. Set up notarization with an App Store Connect API key or an Apple ID, team ID and app-specific password. Sign both the CLI and app, submit them for notarization, staple the app ticket and verify on a clean Mac. See [Tauri's macOS signing guide](https://v2.tauri.app/distribute/sign/macos/) and [Apple's notarization tools](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool).
-2. **Windows** — Choose a trusted code-signing certificate or [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) if eligible. Complete identity verification. Sign and timestamp the CLI and the desktop executable before bundling, then sign and verify the installer. See [Tauri's Windows signing guide](https://v2.tauri.app/distribute/sign/windows/).
-3. **Linux** — For direct downloads, distribute the CLI tarball and tested Debian package. If you offer an APT repository, configure its signing key separately.
+1. **macOS** — Enroll in the Apple Developer Program and create a Developer ID Application certificate with its private key. Set up notarization with an App Store Connect API key or an Apple ID, team ID and app-specific password. Sign and notarize each selected binary. For desktop releases, staple the app ticket. Verify on a clean Mac. See [Tauri's macOS signing guide](https://v2.tauri.app/distribute/sign/macos/) and [Apple's notarization tools](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool).
+2. **Windows** — Choose a trusted code-signing certificate or [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) if eligible. Complete identity verification. Sign and timestamp each selected executable before bundling. For desktop releases, also sign and verify the installer. See [Tauri's Windows signing guide](https://v2.tauri.app/distribute/sign/windows/).
+3. **Linux** — For direct downloads, distribute the selected CLI tarball or tested Debian package, or both. If you offer an APT repository, configure its signing key separately.
 
 Generate fresh checksums from the final signed downloads, verify them and provide the matching source code with the release. Keep the previous signed downloads and checksums available. If a release fails after distribution, withdraw the affected downloads and point users to the last verified version. Back up the database and media before reverting. Use a compatible backup if the archive format changed.
 

@@ -3,16 +3,21 @@ name: CI
 on:
   push:
     branches: ['**']
-    tags-ignore: ['v**']
+    tags-ignore: ['v**', 'cli-v**', 'desktop-v**']
   pull_request:
   merge_group:
   workflow_call:
     inputs:
+      component:
+        type: string
       large:
         type: boolean
       public:
         type: boolean
     outputs:
+      component:
+        description: Validated package selection
+        value: ${{ jobs.validate.outputs.component }}
       node:
         description: Pinned Node.js version
         value: ${{ jobs.validate.outputs.node }}
@@ -38,6 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
+      component: ${{ steps.release.outputs.component }}
       node: ${{ steps.versions.outputs.node }}
       version: ${{ steps.versions.outputs.version }}
     steps:
@@ -48,20 +54,24 @@ jobs:
         id: versions
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os, pathlib, tomllib
+          import json, pathlib, tomllib
           tools = tomllib.loads(pathlib.Path(".prototools").read_text())
           package = json.loads(pathlib.Path("package.json").read_text())
           if package["packageManager"] != "pnpm@" + tools["pnpm"]:
               raise SystemExit("Align the pnpm versions in package.json and .prototools")
           version = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
-          if os.environ["GITHUB_REF"].startswith("refs/tags/v") and os.environ["GITHUB_REF_NAME"] != "v" + version:
-              raise SystemExit("Version tag does not match Cargo.toml")
           print("node=" + tools["node"])
           print("version=" + version)
           PY
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ steps.versions.outputs.node }}
+      - name: Validate release selection
+        id: release
+        run: node scripts/release.mjs
+        env:
+          COMPONENT: ${{ inputs.component }}
+          WORKSPACE_VERSION: ${{ steps.versions.outputs.version }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
@@ -110,12 +120,14 @@ jobs:
           cargo test --locked -p pdce-core media::tests::live -- --ignored --exact
       - name: Build
         id: package
-        run: pnpm run dist
+        shell: bash
+        run: pnpm run dist "$COMPONENT"
         env:
+          COMPONENT: ${{ needs.validate.outputs.component }}
           PDCE_SMOKE_COUNT: ${{ inputs.large && '1000000' || '5000' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pdce-${{ matrix.platform }}-unsigned
+          name: pdce-${{ needs.validate.outputs.component }}-${{ matrix.platform }}-unsigned
           path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
           compression-level: 0
