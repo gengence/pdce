@@ -9,6 +9,10 @@ fileGroups:
     - "src/**/*"
     - "index.html"
   configs:
+    - "/.prototools"
+    - "/package.json"
+    - "/pnpm-lock.yaml"
+    - "/pnpm-workspace.yaml"
     - "package.json"
     - "tsconfig.json"
     - "vite.config.ts"

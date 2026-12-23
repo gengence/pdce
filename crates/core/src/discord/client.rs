@@ -1,4 +1,10 @@
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use reqwest::{
     Method, StatusCode,
@@ -41,8 +47,12 @@ impl Token {
 
 pub struct Client {
     http: reqwest::Client,
+    #[cfg(test)]
+    base: String,
     limiter: Limiter,
     bot: bool,
+    identity: tokio::sync::OnceCell<User>,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +76,10 @@ impl Client {
     pub fn new(token: &Token) -> Result<Self, Error> {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, token.header()?);
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let http = builder
             .user_agent(AGENT)
             .default_headers(headers)
             .connect_timeout(Duration::from_secs(10))
@@ -74,8 +87,12 @@ impl Client {
             .build()?;
         Ok(Self {
             http,
+            #[cfg(test)]
+            base: BASE.to_owned(),
             limiter: Limiter::new(RATE),
             bot: matches!(token, Token::Bot(_)),
+            identity: tokio::sync::OnceCell::new(),
+            stop: None,
         })
     }
 
@@ -166,11 +183,23 @@ impl Client {
         }
     }
 
-    pub async fn me(&self) -> Result<User, Error> {
-        self.get("/users/@me", 0, "/users/@me").await
+    #[must_use]
+    pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
-    pub async fn delete(&self, channel: Id, message: Id) -> Result<(), Error> {
+    pub async fn me(&self) -> Result<User, Error> {
+        self.identity
+            .get_or_try_init(|| self.get("/users/@me", 0, "/users/@me"))
+            .await
+            .cloned()
+    }
+
+    pub(crate) async fn delete(&self, channel: Id, message: Id) -> Result<(), Error> {
+        let me = self.me().await?;
+        let current = self.message(channel, message).await?;
+        verify(&current, me.id, channel, message)?;
         let key = Key {
             method: Method::DELETE,
             path: "/channels/{channel}/messages/{message}",
@@ -205,6 +234,9 @@ impl Client {
     }
 
     pub async fn dms(&self) -> Result<Vec<Record<Channel>>, Error> {
+        if self.bot {
+            return Err(Error::BotDms);
+        }
         let raws = self
             .get("/users/@me/channels", 0, "/users/@me/channels")
             .await?;
@@ -260,18 +292,44 @@ impl Client {
         Ok(serde_json::from_slice(&body)?)
     }
 
+    async fn wait<T>(&self, future: impl Future<Output = T>) -> Result<T, Error> {
+        let Some(stop) = &self.stop else {
+            return Ok(future.await);
+        };
+        let mut future = std::pin::pin!(future);
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if let Ok(value) = tokio::time::timeout(Duration::from_millis(100), &mut future).await {
+                return Ok(value);
+            }
+        }
+    }
+
     async fn send(&self, key: Key, path: &str) -> Result<Vec<u8>, Error> {
-        let url = format!("{BASE}{path}");
+        #[cfg(test)]
+        let base = &self.base;
+        #[cfg(not(test))]
+        let base = BASE;
+        let url = format!("{base}{path}");
         let method = key.method.clone();
-        let mut permit = self.limiter.acquire(key).await;
+        let mut permit = self.wait(self.limiter.acquire(key)).await?;
         let mut tries = 0;
         loop {
-            permit.ready().await;
+            self.wait(permit.ready()).await?;
+            if self
+                .stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::Relaxed))
+            {
+                return Err(Error::Cancelled);
+            }
             tries += 1;
             let (status, headers, body) = match self.exchange(method.clone(), &url).await {
                 Ok(reply) => reply,
                 Err(err) if tries < TRIES && (err.is_connect() || err.is_timeout()) => {
-                    sleep(backoff(tries)).await;
+                    self.wait(sleep(backoff(tries))).await?;
                     continue;
                 }
                 Err(err) => return Err(err.into()),
@@ -292,7 +350,7 @@ impl Client {
                     if !retry || tries >= TRIES {
                         return Err(error);
                     }
-                    sleep(backoff(tries)).await;
+                    self.wait(sleep(backoff(tries))).await?;
                 }
             }
         }
@@ -309,6 +367,16 @@ impl Client {
         let body = reply.bytes().await?;
         Ok((status, headers, body.into()))
     }
+}
+
+fn verify(current: &Message, author: Id, channel: Id, message: Id) -> Result<(), Error> {
+    if current.id != message
+        || current.channel_id != Some(channel)
+        || current.author.as_ref().map(|user| user.id) != Some(author)
+    {
+        return Err(Error::Ownership);
+    }
+    Ok(())
 }
 
 fn records<T: DeserializeOwned>(raws: Vec<Box<RawValue>>) -> Result<Vec<Record<T>>, Error> {
@@ -399,6 +467,95 @@ fn backoff(tries: u32) -> Duration {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "uses the public Discord gateway endpoint"]
+    async fn gateway() {
+        let reply = reqwest::Client::builder()
+            .user_agent(AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap()
+            .get(format!("{BASE}/gateway"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap();
+        assert!(data["url"].as_str().unwrap().starts_with("wss://"));
+    }
+
+    #[tokio::test]
+    async fn simulated_account() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Client::new(&Token::User("simulated".into())).unwrap();
+        client.base = format!("http://{}", listener.local_addr().unwrap());
+        let replies = [
+            ("GET /users/@me", 429, r#"{"retry_after":0.01}"#),
+            ("GET /users/@me", 200, r#"{"id":"9","username":"Test"}"#),
+            (
+                "GET /channels/2/messages?limit=100&after=0",
+                200,
+                r#"[{"id":"5"},{"id":"4"}]"#,
+            ),
+            (
+                "GET /channels/2/messages/4",
+                200,
+                r#"{"id":"4","channel_id":"2","author":{"id":"8"}}"#,
+            ),
+            (
+                "GET /channels/2/messages/5",
+                200,
+                r#"{"id":"5","channel_id":"2","author":{"id":"9"}}"#,
+            ),
+            ("DELETE /channels/2/messages/5", 204, ""),
+            ("GET /users/@me/channels", 401, "{}"),
+        ];
+        let server = async {
+            for (request, status, body) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                assert_eq!(
+                    lines.next_line().await.unwrap().unwrap(),
+                    format!("{request} HTTP/1.1")
+                );
+                let mut auth = false;
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                    auth |= line.eq_ignore_ascii_case("authorization: simulated");
+                }
+                assert!(auth);
+                let response = format!(
+                    "HTTP/1.1 {status} Mock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+        let account = async {
+            let channel = Id::new(2);
+            assert_eq!(client.me().await.unwrap().id, Id::new(9));
+            let page = client.messages(channel, Id::new(0)).await.unwrap();
+            assert_eq!(page[0].data.id, Id::new(4));
+            assert!(matches!(
+                client.delete(channel, Id::new(4)).await,
+                Err(Error::Ownership)
+            ));
+            client.delete(channel, Id::new(5)).await.unwrap();
+            assert!(matches!(client.dms().await, Err(Error::Unauthorized)));
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, account);
+        })
+        .await
+        .unwrap();
+    }
+
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         pairs
             .iter()
@@ -409,6 +566,50 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupts_waits() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let client = Client::new(&Token::User("test".into()))
+            .unwrap()
+            .with_stop(stop.clone());
+        let waiting = client.wait(sleep(Duration::from_secs(60)));
+        let cancel = async {
+            sleep(Duration::from_secs(1)).await;
+            stop.store(true, Ordering::Relaxed);
+        };
+        let (result, ()) = tokio::time::timeout(
+            Duration::from_secs(2),
+            futures_util::future::join(waiting, cancel),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn ownership() {
+        let message: Message =
+            serde_json::from_str(r#"{"id":"3","channel_id":"2","author":{"id":"1"}}"#).unwrap();
+        for raw in [
+            r#"{"id":"3","channel_id":"2"}"#,
+            r#"{"id":"3","author":{"id":"1"}}"#,
+        ] {
+            let incomplete: Message = serde_json::from_str(raw).unwrap();
+            assert!(verify(&incomplete, Id::new(1), Id::new(2), Id::new(3)).is_err());
+        }
+        for (author, channel, id, valid) in [
+            (1, 2, 3, true),
+            (9, 2, 3, false),
+            (1, 9, 3, false),
+            (1, 2, 9, false),
+        ] {
+            assert_eq!(
+                verify(&message, Id::new(author), Id::new(channel), Id::new(id)).is_ok(),
+                valid
+            );
+        }
     }
 
     #[test]

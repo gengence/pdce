@@ -92,7 +92,17 @@ pub async fn resolve(client: &Client, scope: &Scope) -> Result<Resolved, Error> 
         };
         if channel.data.container() {
             let parent = Arc::new(channel);
-            let threads = client.threads(parent.data.id).await?;
+            let mut threads = client.threads(parent.data.id).await?;
+            if client.bot()
+                && let Some(guild) = &guild
+            {
+                let active = client.active(guild.data.id).await?;
+                threads.extend(
+                    active
+                        .into_iter()
+                        .filter(|thread| thread.data.parent_id == Some(parent.data.id)),
+                );
+            }
             resolved
                 .targets
                 .extend(threads.into_iter().map(|channel| Target {
@@ -133,7 +143,7 @@ pub async fn resolve(client: &Client, scope: &Scope) -> Result<Resolved, Error> 
         }
     }
 
-    if scope.dms || scope.all {
+    if scope.dms || (scope.all && !client.bot()) {
         let mut channels = client.dms().await?;
         channels.sort_by_key(|channel| Reverse(channel.data.last_message_id));
         resolved

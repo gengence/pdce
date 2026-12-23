@@ -40,7 +40,7 @@ impl Session {
 pub(super) struct Plan {
     serial: u32,
     author: Id,
-    name: String,
+    name: Option<String>,
     channels: usize,
     total: usize,
     size: u32,
@@ -82,7 +82,7 @@ fn items(review: &Review, offset: u32) -> Result<Vec<Item>> {
 #[tauri::command]
 pub(super) async fn review(
     deletion: State<'_, Deletion>,
-    account: Account,
+    account: Option<Account>,
     channels: Vec<Id>,
     dates: Dates,
     limit: Option<u32>,
@@ -93,23 +93,31 @@ pub(super) async fn review(
         return Err("Deletion is still in progress.".to_owned());
     }
     session.review = None;
-    let client = account.required()?;
-    let me = client.me().await.map_err(|error| error.to_string())?;
-    let author = me.id;
-    let (review, items) = worker(move || {
+    let (review, items, author, name) = worker(move || {
+        let archive = store()?;
+        let (author, name) =
+            if let Some(client) = account.map(Account::connect).transpose()?.flatten() {
+                let me = block_on(client.me())?;
+                (me.id, Some(me.username))
+            } else {
+                let owner = archive.owner()?.ok_or_else(|| {
+                    anyhow::anyhow!("Enter a token to identify the owner of this archive.")
+                })?;
+                (owner, None)
+            };
         ensure!(!channels.is_empty(), "Select at least one channel.");
         ensure!(limit != Some(0), "Enter a positive message limit.");
         let (after, before) = dates.range()?;
-        let review = store()?.review(author, &channels, after, before, limit, pending)?;
+        let review = archive.review(author, &channels, after, before, limit, pending)?;
         let page = items(&review, 0)?;
-        Ok((review, page))
+        Ok((review, page, author, name))
     })
     .await?;
     session.serial = session.serial.wrapping_add(1);
     let plan = Plan {
         serial: session.serial,
         author,
-        name: me.username,
+        name,
         channels: review.channels(),
         total: review.total(),
         size: SIZE,
@@ -169,9 +177,13 @@ pub(super) async fn delete_messages(
         review
     };
     let result = worker(move || {
-        let client = account.required().map_err(anyhow::Error::msg)?;
+        let client = account
+            .required()
+            .map_err(anyhow::Error::msg)?
+            .with_stop(stop.clone());
         let me = block_on(client.me())?;
         ensure!(!stop.load(Ordering::Relaxed), "Cancelled before deletion.");
+        let _lock = review.lock()?;
         let total = review.total();
         let (archive, batches) = review.confirm(me.id, &answer)?;
         progress.send(0).map_err(anyhow::Error::msg)?;

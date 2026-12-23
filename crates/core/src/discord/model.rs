@@ -22,6 +22,7 @@ impl<T: DeserializeOwned> Record<T> {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Message {
     pub id: Id,
+    pub channel_id: Option<Id>,
     pub author: Option<Author>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
@@ -50,8 +51,13 @@ pub struct Forward {
     pub attachments: Vec<Attachment>,
 }
 
+fn missing() -> Id {
+    Id::new(0)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Attachment {
+    #[serde(default = "missing")]
     pub id: Id,
     #[serde(default)]
     pub url: String,

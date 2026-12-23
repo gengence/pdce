@@ -1,5 +1,13 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(
+        "the message or author does not match the signed-in account. Nothing was deleted for this message"
+    )]
+    Ownership,
+    #[error("direct message discovery requires a personal account")]
+    BotDms,
+    #[error("operation cancelled")]
+    Cancelled,
     #[error("Discord rejected the token")]
     Unauthorized,
     #[error("the token contains invalid characters")]

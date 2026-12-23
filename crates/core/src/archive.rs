@@ -1,4 +1,7 @@
+mod import;
 mod review;
+
+pub use import::{Imported, Plan};
 
 pub use review::{Preview, Review};
 
@@ -23,11 +26,39 @@ use crate::{
     scope::Scope,
 };
 
+#[derive(serde::Serialize)]
+pub struct Archived {
+    pub id: Id,
+    pub time: u64,
+    pub author: String,
+    pub content: String,
+    pub files: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct History {
+    pub items: Vec<Archived>,
+    pub more: bool,
+}
+
 pub(crate) const PAGE: u32 = 128;
 
 const ELIGIBLE: &str = "coalesce(json_extract(raw, '$.type'), 0) NOT IN (1, 2, 3, 4, 5, 21)";
 
-const MIGRATIONS: [&str; 5] = [SCHEMA, REMOVAL, PREVIEW, ATTACHMENT, FORWARDS];
+const MIGRATIONS: [&str; 6] = [SCHEMA, REMOVAL, PREVIEW, ATTACHMENT, FORWARDS, PROFILES];
+
+const PROFILES: &str = "
+CREATE TABLE profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    owner INTEGER NOT NULL CHECK (owner > 0)
+) STRICT;
+CREATE TABLE plan (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    author INTEGER NOT NULL
+) STRICT;
+ALTER TABLE removal ADD COLUMN plan INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX removal_plan ON removal(plan, author, state, channel, id);
+";
 
 const SCHEMA: &str = "
 CREATE TABLE guild (
@@ -119,6 +150,22 @@ pub enum Error {
     Create { path: PathBuf, source: io::Error },
     #[error("the archive was written by a newer version of pdce")]
     Newer,
+    #[error(
+        "archive belongs to account {0}. Choose its account or a separate archive with --db or PDCE_DB"
+    )]
+    Account(Id),
+    #[error(
+        "the package has no account ID. Supply the owning account ID or use a complete package"
+    )]
+    MissingOwner,
+    #[error("the package belongs to another account")]
+    PackageOwner,
+    #[error("a deletion or queue change is already running for this archive: {0}")]
+    Busy(String),
+    #[error(transparent)]
+    Package(#[from] crate::package::Error),
+    #[error("Import cancelled. No messages were imported.")]
+    Cancelled,
     #[error("the archive changed; review the messages again")]
     Changed,
     #[error("the account or message count does not match the review")]
@@ -181,6 +228,7 @@ pub enum State {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tally {
+    pub plan: i64,
     pub channel: Id,
     pub pending: usize,
     pub deleted: usize,
@@ -213,6 +261,25 @@ impl Archive {
                 source,
             })?;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(source) => {
+                    return Err(Error::Create {
+                        path: path.to_owned(),
+                        source,
+                    });
+                }
+            }
+        }
         Self::setup(Connection::open(path)?, Some(path.to_owned()))
     }
 
@@ -243,6 +310,50 @@ impl Archive {
             tx.commit()?;
         }
         Ok(Self { db, home })
+    }
+
+    pub fn owner(&self) -> Result<Option<Id>, Error> {
+        Ok(self
+            .db
+            .query_row("SELECT owner FROM profile WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn check(&self, author: Id) -> Result<(), Error> {
+        if let Some(owner) = self.owner()?
+            && owner != author
+        {
+            return Err(Error::Account(owner));
+        }
+        Ok(())
+    }
+
+    pub fn bind(&self, author: Id) -> Result<(), Error> {
+        self.db.execute(
+            "INSERT INTO profile (id, owner) VALUES (1, ?1) ON CONFLICT DO NOTHING",
+            [author],
+        )?;
+        self.check(author)
+    }
+
+    pub fn lock(&self) -> Result<Option<fs::File>, Error> {
+        let Some(path) = self.home() else {
+            return Ok(None);
+        };
+        let mut name = fs::canonicalize(path)
+            .map_err(|e| Error::Busy(e.to_string()))?
+            .into_os_string();
+        name.push(".lock");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(name)
+            .map_err(|e| Error::Busy(e.to_string()))?;
+        file.try_lock().map_err(|e| Error::Busy(e.to_string()))?;
+        Ok(Some(file))
     }
 
     pub fn save_guild(&self, guild: &Record<Guild>) -> Result<(), Error> {
@@ -370,7 +481,7 @@ impl Archive {
             let Some(last) = page.last() else { break };
             after = last.id;
             for file in page.iter().flat_map(Message::files) {
-                if !file.url.is_empty() && self.kept(file.id)?.is_none() {
+                if file.id.get() != 0 && !file.url.is_empty() && self.kept(file.id)?.is_none() {
                     wanted.push(Wanted {
                         id: file.id,
                         url: file.url.clone(),
@@ -440,7 +551,7 @@ impl Archive {
 
     pub fn select(&self, scope: &Scope) -> Result<Vec<Id>, Error> {
         let kinds = if scope.threads {
-            "0, 2, 5, 10, 11, 12, 13"
+            "0, 2, 5, 10, 11, 12, 13, 255"
         } else {
             "0, 2, 5, 13"
         };
@@ -476,11 +587,11 @@ impl Archive {
         let rest = match (scope.all, scope.dms) {
             (true, _) => Some(format!(
                 "SELECT id FROM channel
-                 WHERE guild IS NULL OR json_extract(raw, '$.type') IN ({kinds})
+                 WHERE json_extract(raw, '$.type') IN (1, 3, {kinds})
                  ORDER BY guild, id"
             )),
             (false, true) => {
-                Some("SELECT id FROM channel WHERE guild IS NULL ORDER BY id".to_owned())
+                Some("SELECT id FROM channel WHERE guild IS NULL AND json_extract(raw, '$.type') IN (1, 3) ORDER BY id".to_owned())
             }
             (false, false) => None,
         };
@@ -494,6 +605,7 @@ impl Archive {
         Ok(ids)
     }
 
+    #[cfg(test)]
     pub fn queue(
         &self,
         author: Id,
@@ -501,46 +613,64 @@ impl Archive {
         after: Id,
         before: Option<Id>,
     ) -> Result<usize, Error> {
+        self.queue_in(0, author, channel, after, before)
+    }
+
+    fn queue_in(
+        &self,
+        plan: i64,
+        author: Id,
+        channel: Id,
+        after: Id,
+        before: Option<Id>,
+    ) -> Result<usize, Error> {
         let before = before.unwrap_or(Id::MAX);
-        let count = self
-            .db
-            .prepare_cached(&format!(
-                "INSERT INTO removal (channel, id, author)
-                 SELECT channel, id, author FROM message
-                 WHERE channel = ?1 AND author = ?2 AND id > ?3 AND id < ?4
-                 AND {ELIGIBLE}
-                 ON CONFLICT (channel, id) DO UPDATE SET state = 0, detail = NULL
-                 WHERE removal.state = 3"
-            ))?
-            .execute([channel, author, after, before])?;
+        let count = self.db.prepare_cached(&format!(
+            "INSERT INTO removal (channel, id, author, plan)
+             SELECT channel, id, author, ?5 FROM message
+             WHERE channel = ?1 AND author = ?2 AND id > ?3 AND id < ?4
+             AND {ELIGIBLE}
+             ON CONFLICT (channel, id) DO UPDATE SET state = 0, detail = NULL, plan = excluded.plan, preview = NULL
+             WHERE removal.state = 3 AND removal.author = excluded.author"
+        ))?.execute(params![channel, author, after, before, plan])?;
         Ok(count)
     }
 
+    #[cfg(test)]
     pub fn enqueue<'a>(
-        &mut self,
+        &self,
         author: Id,
         channel: Id,
         label: &str,
         entries: impl IntoIterator<Item = (Id, &'a str)>,
     ) -> Result<usize, Error> {
-        let tx = self.db.transaction()?;
+        self.enqueue_in(0, author, channel, label, entries)
+    }
+
+    fn enqueue_in<'a>(
+        &self,
+        plan: i64,
+        author: Id,
+        channel: Id,
+        label: &str,
+        entries: impl IntoIterator<Item = (Id, &'a str)>,
+    ) -> Result<usize, Error> {
         let mut count = 0;
-        {
-            let mut insert = tx.prepare_cached(
-                "INSERT INTO removal (channel, id, author, preview) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (channel, id) DO UPDATE SET state = 0, detail = NULL
-                 WHERE removal.state = 3",
-            )?;
-            for (message, preview) in entries {
-                count += insert.execute(params![channel, message, author, preview])?;
-            }
-        }
-        tx.execute(
-            "INSERT INTO label (channel, text) VALUES (?1, ?2)
-             ON CONFLICT (channel) DO UPDATE SET text = excluded.text",
-            params![channel, label],
+        let mut insert = self.db.prepare_cached(
+            "INSERT INTO removal (channel, id, author, preview, plan) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (channel, id) DO UPDATE SET state = 0, detail = NULL, preview = excluded.preview, plan = excluded.plan
+             WHERE removal.state = 3 AND removal.author = excluded.author",
         )?;
-        tx.commit()?;
+        for (message, preview) in entries {
+            count += insert.execute(params![channel, message, author, preview, plan])?;
+        }
+        if count > 0 {
+            self.db.execute(
+                "INSERT INTO label (channel, text) VALUES (?1, ?2)
+                 ON CONFLICT (channel) DO UPDATE SET text = excluded.text",
+                params![channel, label],
+            )?;
+        }
         Ok(count)
     }
 
@@ -559,14 +689,34 @@ impl Archive {
         Ok(label.unwrap_or_default())
     }
 
+    #[cfg(test)]
     pub fn pending(&self, author: Id, limit: Option<usize>) -> Result<Vec<Batch>, Error> {
+        self.pending_for(author, None, limit)
+    }
+
+    pub fn planned(
+        &self,
+        author: Id,
+        plan: i64,
+        limit: Option<usize>,
+    ) -> Result<Vec<Batch>, Error> {
+        self.check(author)?;
+        self.pending_for(author, Some(plan), limit)
+    }
+
+    fn pending_for(
+        &self,
+        author: Id,
+        plan: Option<i64>,
+        limit: Option<usize>,
+    ) -> Result<Vec<Batch>, Error> {
         let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let mut select = self.db.prepare_cached(
             "SELECT channel, id FROM removal
-             WHERE state = 0 AND author = ?1
+             WHERE state = 0 AND author = ?1 AND (?3 IS NULL OR plan = ?3)
              ORDER BY channel, id LIMIT ?2",
         )?;
-        batches(select.query(params![author, limit])?)
+        batches(select.query(params![author, limit, plan])?)
     }
 
     pub fn strangers(&self, author: Id) -> Result<usize, Error> {
@@ -595,11 +745,12 @@ impl Archive {
 
     pub fn tally(&self) -> Result<Vec<Tally>, Error> {
         let mut select = self.db.prepare_cached(
-            "SELECT channel, sum(state = 0), sum(state = 1), sum(state = 2), sum(state = 3)
-             FROM removal GROUP BY channel ORDER BY channel",
+            "SELECT channel, sum(state = 0), sum(state = 1), sum(state = 2), sum(state = 3), plan
+             FROM removal GROUP BY plan, channel ORDER BY plan, channel",
         )?;
         let rows = select.query_map([], |row| {
             Ok(Tally {
+                plan: row.get(5)?,
                 channel: row.get(0)?,
                 pending: count(row, 1)?,
                 deleted: count(row, 2)?,
@@ -610,33 +761,77 @@ impl Archive {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn discard(&self) -> Result<usize, Error> {
-        Ok(self
-            .db
-            .execute("DELETE FROM removal WHERE state IN (0, 3)", [])?)
+    pub fn discard(&self, plan: i64) -> Result<usize, Error> {
+        let _lock = self.lock()?;
+        Ok(self.db.execute(
+            "DELETE FROM removal WHERE state IN (0, 3) AND plan = ?1",
+            [plan],
+        )?)
     }
 
     pub fn queued<E: From<rusqlite::Error>>(
         &self,
-        mut each: impl FnMut(Id, Id, Option<&str>) -> Result<(), E>,
+        plan: Option<i64>,
+        mut each: impl FnMut(i64, Id, Id, Option<&str>) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut select = self.db.prepare_cached(
             "SELECT removal.channel, removal.id,
-             coalesce(removal.preview, json_extract(message.raw, '$.content'))
+             coalesce(removal.preview, json_extract(message.raw, '$.content')), removal.plan
              FROM removal LEFT JOIN message
              ON message.channel = removal.channel AND message.id = removal.id
-             WHERE removal.state = 0
-             ORDER BY removal.channel, removal.id",
+             WHERE removal.state = 0 AND (?1 IS NULL OR removal.plan = ?1)
+             ORDER BY removal.plan, removal.channel, removal.id",
         )?;
-        let mut rows = select.query([])?;
+        let mut rows = select.query([plan])?;
         while let Some(row) = rows.next()? {
             let content = row
                 .get_ref(2)?
                 .as_str_or_null()
                 .map_err(rusqlite::Error::from)?;
-            each(row.get(0)?, row.get(1)?, content)?;
+            each(row.get(3)?, row.get(0)?, row.get(1)?, content)?;
         }
         Ok(())
+    }
+
+    pub fn history(
+        &self,
+        channel: Id,
+        after: Id,
+        before: Option<Id>,
+        search: &str,
+    ) -> Result<History, Error> {
+        const SIZE: u16 = 50;
+        let mut select = self.db.prepare_cached(
+            "SELECT id, coalesce(json_extract(raw, '$.author.username'), cast(author AS text), 'Unknown'),
+                    coalesce(json_extract(raw, '$.content'), ''), raw
+             FROM message WHERE channel = ?1 AND id > ?2 AND id < ?3
+             AND (?4 = '' OR instr(lower(json_extract(raw, '$.content')), lower(?4)) > 0)
+             ORDER BY id DESC LIMIT ?5"
+        )?;
+        let mut rows = select.query(params![
+            channel,
+            after,
+            before.unwrap_or(Id::MAX),
+            search.trim(),
+            SIZE + 1
+        ])?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next()? {
+            if items.len() == usize::from(SIZE) {
+                return Ok(History { items, more: true });
+            }
+            let id: Id = row.get(0)?;
+            let data: Message =
+                serde_json::from_str(row.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?)?;
+            items.push(Archived {
+                id,
+                time: id.millis(),
+                author: row.get(1)?,
+                content: row.get(2)?,
+                files: data.files().map(|file| file.filename.clone()).collect(),
+            });
+        }
+        Ok(History { items, more: false })
     }
 
     pub fn read<E: From<rusqlite::Error>>(
@@ -775,6 +970,40 @@ mod tests {
         assert_eq!(ids(&archive, 2, 0, Some(30)), [10, 20]);
         assert_eq!(ids(&archive, 3, 0, None), [15]);
         assert_eq!(ids(&archive, 404, 0, None), [0; 0]);
+    }
+
+    #[test]
+    fn history() {
+        let mut archive = seeded();
+        let channel = Id::new(2);
+        archive.append(channel, &page(1..=60)).unwrap();
+        let edited = record(
+            r#"{"id":"8","author":{"id":"9","username":"Ada"},"content":"100% Done","attachments":[{"filename":"cat.png"}]}"#,
+        );
+        archive.append(channel, &[edited]).unwrap();
+        let first = archive
+            .history(channel, Id::new(5), Some(Id::new(59)), "")
+            .unwrap();
+        assert!(first.more);
+        assert_eq!(first.items.len(), 50);
+        assert_eq!(first.items[0].id, Id::new(58));
+        let next = archive
+            .history(
+                channel,
+                Id::new(5),
+                first.items.last().map(|item| item.id),
+                "",
+            )
+            .unwrap();
+        assert!(!next.more);
+        assert_eq!(next.items.len(), 3);
+        assert_eq!(next.items[0].id, Id::new(8));
+        let found = archive
+            .history(channel, Id::new(0), None, "% done")
+            .unwrap();
+        assert_eq!(found.items.len(), 1);
+        assert_eq!(found.items[0].author, "Ada");
+        assert_eq!(found.items[0].files, ["cat.png"]);
     }
 
     #[test]
@@ -1041,7 +1270,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let mut archive = Archive::setup(db, None).unwrap();
+        let archive = Archive::setup(db, None).unwrap();
         assert_eq!(archive.tally().unwrap().len(), 1);
         assert!(archive.load(Id::new(3)).unwrap().is_some());
         assert_eq!(
@@ -1119,7 +1348,7 @@ mod tests {
 
         let mut listed = Vec::new();
         archive
-            .queued(|channel, message, content| {
+            .queued(None, |_, channel, message, content| {
                 listed.push((channel.get(), message.get(), content.map(str::to_owned)));
                 Ok::<_, rusqlite::Error>(())
             })
@@ -1140,6 +1369,7 @@ mod tests {
             archive.tally().unwrap(),
             [
                 Tally {
+                    plan: 0,
                     channel: Id::new(2),
                     pending: 0,
                     deleted: 1,
@@ -1147,6 +1377,7 @@ mod tests {
                     failed: 1
                 },
                 Tally {
+                    plan: 0,
                     channel: Id::new(3),
                     pending: 1,
                     deleted: 0,
@@ -1165,14 +1396,14 @@ mod tests {
             flat(&archive.pending(mine, None).unwrap()),
             [(2, vec![15]), (3, vec![20])]
         );
-        assert_eq!(archive.discard().unwrap(), 2);
+        assert_eq!(archive.discard(0).unwrap(), 2);
         assert_eq!(archive.pending(mine, None).unwrap(), []);
         assert_eq!(archive.tally().unwrap().len(), 1);
     }
 
     #[test]
     fn enqueue() {
-        let mut archive = seeded();
+        let archive = seeded();
         let mine = Id::new(9);
         let entries = [(Id::new(70), "seventy"), (Id::new(71), "")];
         assert_eq!(
@@ -1205,7 +1436,7 @@ mod tests {
         );
         let mut listed = Vec::new();
         archive
-            .queued(|channel, message, content| {
+            .queued(None, |_, channel, message, content| {
                 listed.push((channel.get(), message.get(), content.map(str::to_owned)));
                 Ok::<_, rusqlite::Error>(())
             })

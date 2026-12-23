@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
 
 use super::{
     Error, Options,
@@ -15,6 +18,18 @@ const HEADER: [&str; 7] = [
     "attachments",
     "reactions",
 ];
+
+fn cell(text: &str) -> Cow<'_, str> {
+    if text.starts_with(['\t', '\r', '\n'])
+        || text
+            .trim_start()
+            .starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+    {
+        Cow::Owned(format!("'{text}"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 pub struct Csv<'a, W: Write> {
     out: csv::Writer<W>,
@@ -72,10 +87,10 @@ impl<'a, W: Write> Csv<'a, W> {
                 &author
                     .map(|author| author.id.to_string())
                     .unwrap_or_default(),
-                author.map_or("", |author| &*author.username),
-                &content,
-                &attachments,
-                &reactions,
+                &cell(author.map_or("", |author| &*author.username)),
+                &cell(&content),
+                &cell(&attachments),
+                &cell(&reactions),
             ])
             .map_err(io::Error::from)?;
         self.count += 1;
@@ -95,6 +110,14 @@ mod tests {
         Id,
         export::{Format, options},
     };
+
+    #[test]
+    fn spreadsheet_cells() {
+        for text in ["=1+2", " +1", "-1", "@name", "\tx", "＝1"] {
+            assert_eq!(cell(text), format!("'{text}"));
+        }
+        assert_eq!(cell("ordinary text"), "ordinary text");
+    }
 
     #[test]
     fn rows() {

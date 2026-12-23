@@ -1,16 +1,20 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, Read},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, SeqAccess, Visitor},
+};
 use zip::ZipArchive;
 
 use crate::{Id, scope::Scope};
 
 const DEPTH: usize = 4;
+const MAX_FILE: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,6 +29,14 @@ pub enum Error {
     },
     #[error("cannot understand {name}: {source}")]
     Csv { name: String, source: csv::Error },
+    #[error("cannot understand {name}: expected CSV columns ID, Timestamp, Contents, Attachments")]
+    Header { name: String },
+    #[error("{name} exceeds the 256 MiB per-file limit")]
+    Large { name: String },
+    #[error("ambiguous package, duplicate {0}")]
+    Duplicate(String),
+    #[error("missing channel metadata or messages in {0}")]
+    Incomplete(String),
     #[error("cannot understand {name}: bad message ID")]
     Row { name: String },
     #[error("{name} is neither a zip file nor a folder")]
@@ -38,6 +50,9 @@ pub struct Listing {
     pub id: Id,
     pub guild: Option<Id>,
     pub label: String,
+    pub kind: Option<u8>,
+    pub server: Option<String>,
+    pub parent: Option<Id>,
     file: String,
     csv: bool,
 }
@@ -45,11 +60,14 @@ pub struct Listing {
 impl Listing {
     #[must_use]
     pub fn matches(&self, scope: &Scope) -> bool {
-        scope.all
-            || scope.channels.contains(&self.id)
-            || self
-                .guild
-                .map_or(scope.dms, |guild| scope.guilds.contains(&guild))
+        if scope.channels.contains(&self.id) {
+            return true;
+        }
+        let dm = self.guild.is_none() && matches!(self.kind, Some(1 | 3));
+        if !scope.threads && !matches!(self.kind, Some(0..=3 | 5 | 13)) {
+            return false;
+        }
+        scope.all || (scope.dms && dm) || self.guild.is_some_and(|id| scope.guilds.contains(&id))
     }
 }
 
@@ -57,6 +75,8 @@ impl Listing {
 pub struct Entry {
     pub id: Id,
     pub content: String,
+    pub timestamp: Option<String>,
+    pub attachments: String,
 }
 
 enum Source {
@@ -67,17 +87,24 @@ enum Source {
 pub struct Package {
     source: Source,
     user: Option<Id>,
+    pub username: Option<String>,
     channels: Vec<Listing>,
 }
 
 #[derive(Deserialize)]
 struct Account {
     id: Id,
+    username: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Channel {
     id: Id,
+    #[serde(rename = "type")]
+    kind: Option<serde_json::Value>,
+    parent_id: Option<Id>,
+    recipients: Option<Vec<serde_json::Value>>,
+    guild_id: Option<Id>,
     name: Option<String>,
     guild: Option<Guild>,
 }
@@ -94,6 +121,10 @@ struct Message {
     id: Id,
     #[serde(rename = "Contents")]
     content: Option<String>,
+    #[serde(rename = "Timestamp")]
+    timestamp: Option<String>,
+    #[serde(rename = "Attachments")]
+    attachments: Option<String>,
 }
 
 #[derive(Default)]
@@ -101,6 +132,44 @@ struct Folder {
     channel: Option<String>,
     json: Option<String>,
     csv: Option<String>,
+}
+
+impl Channel {
+    fn kind(&self) -> Option<u8> {
+        let Some(value) = &self.kind else {
+            return self
+                .recipients
+                .as_ref()
+                .map(|ids| if ids.len() > 2 { 3 } else { 1 });
+        };
+        if let Some(n) = value.as_u64() {
+            return u8::try_from(n).ok();
+        }
+        let text = value
+            .as_str()?
+            .to_ascii_uppercase()
+            .replace([' ', '-'], "_");
+        match text.as_str() {
+            "GUILD_TEXT" | "TEXT" => Some(0),
+            "DM" | "DIRECT_MESSAGE" => Some(1),
+            "GUILD_VOICE" => Some(2),
+            "GROUP_DM" | "GROUP_DIRECT_MESSAGE" => Some(3),
+            "GUILD_NEWS" | "GUILD_ANNOUNCEMENT" => Some(5),
+            "GUILD_NEWS_THREAD" | "ANNOUNCEMENT_THREAD" => Some(10),
+            "GUILD_PUBLIC_THREAD" | "PUBLIC_THREAD" | "THREAD" => Some(11),
+            "GUILD_PRIVATE_THREAD" | "PRIVATE_THREAD" => Some(12),
+            "GUILD_STAGE_VOICE" => Some(13),
+            _ => text.parse().ok(),
+        }
+    }
+}
+
+fn assign(slot: &mut Option<String>, name: String) -> Result<(), Error> {
+    if slot.is_some() {
+        return Err(Error::Duplicate(name));
+    }
+    *slot = Some(name);
+    Ok(())
 }
 
 impl Package {
@@ -124,17 +193,17 @@ impl Package {
             let parts: Vec<&str> = name.split('/').collect();
             match parts[..] {
                 [.., parent, "user.json"] if parent.eq_ignore_ascii_case("account") => {
-                    account = Some(name);
+                    assign(&mut account, name)?;
                 }
                 [.., parent, "index.json"] if parent.eq_ignore_ascii_case("messages") => {
-                    index = Some(name);
+                    assign(&mut index, name)?;
                 }
                 [.., parent, folder, file] if parent.eq_ignore_ascii_case("messages") => {
                     let entry = folders.entry(folder.to_owned()).or_default();
                     match file {
-                        "channel.json" => entry.channel = Some(name),
-                        "messages.json" => entry.json = Some(name),
-                        "messages.csv" => entry.csv = Some(name),
+                        "channel.json" => assign(&mut entry.channel, name)?,
+                        "messages.json" => assign(&mut entry.json, name)?,
+                        "messages.csv" => assign(&mut entry.csv, name)?,
                         _ => {}
                     }
                 }
@@ -146,13 +215,17 @@ impl Package {
             Some(name) => source.json(name)?,
             None => HashMap::new(),
         };
-        let user = match &account {
-            Some(name) => Some(source.json::<Account>(name)?.id),
-            None => None,
-        };
+        let account = account
+            .map(|name| source.json::<Account>(&name))
+            .transpose()?;
+        let user = account.as_ref().map(|account| account.id);
+        let username = account.and_then(|account| account.username);
         let mut channels = Vec::new();
-        for folder in folders.into_values() {
+        for (key, folder) in folders {
             let Some(channel) = folder.channel else {
+                if folder.json.is_some() || folder.csv.is_some() {
+                    return Err(Error::Incomplete(key));
+                }
                 continue;
             };
             let (file, csv) = match (folder.json, folder.csv) {
@@ -179,7 +252,12 @@ impl Package {
                 });
             channels.push(Listing {
                 id: channel.id,
-                guild: guild.and_then(|guild| guild.id),
+                guild: guild.and_then(|guild| guild.id).or(channel.guild_id),
+                server: guild.and_then(|guild| guild.name.clone()),
+                parent: channel.parent_id,
+                kind: channel
+                    .kind()
+                    .filter(|kind| matches!(kind, 0..=3 | 5 | 10..=13)),
                 label,
                 file,
                 csv,
@@ -189,9 +267,13 @@ impl Package {
             return Err(Error::Empty);
         }
         channels.sort_by_key(|channel| channel.id);
+        if channels.windows(2).any(|pair| pair[0].id == pair[1].id) {
+            return Err(Error::Duplicate("channel ID".to_owned()));
+        }
         Ok(Self {
             source,
             user,
+            username,
             channels,
         })
     }
@@ -207,37 +289,110 @@ impl Package {
     }
 
     pub fn messages(&mut self, listing: &Listing) -> Result<Vec<Entry>, Error> {
-        let name = &listing.file;
-        if !listing.csv {
-            let messages: Vec<Message> = self.source.json(name)?;
-            return Ok(messages
-                .into_iter()
-                .map(|message| Entry {
-                    id: message.id,
-                    content: message.content.unwrap_or_default(),
-                })
-                .collect());
-        }
-        let bytes = self.source.read(name)?;
-        let mut reader = csv::ReaderBuilder::new()
-            .flexible(true)
-            .from_reader(bytes.as_slice());
         let mut entries = Vec::new();
-        for row in reader.records() {
-            let row = row.map_err(|source| Error::Csv {
+        self.visit(listing, |entry| {
+            entries.push(entry);
+            Ok::<_, Error>(())
+        })?;
+        Ok(entries)
+    }
+
+    pub(crate) fn visit<E: From<Error>>(
+        &mut self,
+        listing: &Listing,
+        mut each: impl FnMut(Entry) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let name = &listing.file;
+        let failure = |source| Error::Io {
+            name: name.clone(),
+            source,
+        };
+        let input: Box<dyn Read + '_> = match &mut self.source {
+            Source::Folder(root) => Box::new(File::open(root.join(name)).map_err(failure)?),
+            Source::Zip(archive) => Box::new(archive.by_name(name).map_err(Error::from)?),
+        };
+        let mut input = BufReader::new(input.take(MAX_FILE + 1));
+        if input
+            .fill_buf()
+            .map_err(failure)?
+            .starts_with(b"\xef\xbb\xbf")
+        {
+            input.consume(3);
+        }
+        if listing.csv {
+            let mut reader = csv::Reader::from_reader(&mut input);
+            let csv = |source| Error::Csv {
+                name: name.clone(),
+                source,
+            };
+            let headers = reader.headers().map_err(csv)?;
+            let columns = ["ID", "Timestamp", "Contents", "Attachments"];
+            if headers.len() < columns.len()
+                || !headers
+                    .iter()
+                    .zip(columns)
+                    .all(|(actual, expected)| actual.trim().eq_ignore_ascii_case(expected))
+            {
+                return Err(Error::Header { name: name.clone() }.into());
+            }
+            for row in reader.records() {
+                let row = row.map_err(csv)?;
+                let id = row[0]
+                    .trim()
+                    .parse()
+                    .map_err(|_| Error::Row { name: name.clone() })?;
+                each(Entry {
+                    id,
+                    content: row[2].to_owned(),
+                    timestamp: Some(row[1].to_owned()),
+                    attachments: row[3].to_owned(),
+                })?;
+            }
+        } else {
+            let mut decoder = serde_json::Deserializer::from_reader(&mut input);
+            let mut failure = None;
+            let result = decoder
+                .deserialize_seq(Transcript(|entry| {
+                    failure = each(entry).err();
+                    failure.is_none()
+                }))
+                .and_then(|()| decoder.end());
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            result.map_err(|source| Error::Json {
                 name: name.clone(),
                 source,
             })?;
-            let id = row
-                .get(0)
-                .and_then(|id| id.trim().parse().ok())
-                .ok_or_else(|| Error::Row { name: name.clone() })?;
-            entries.push(Entry {
-                id,
-                content: row.get(2).unwrap_or_default().to_owned(),
-            });
         }
-        Ok(entries)
+        if input.get_ref().limit() == 0 {
+            return Err(Error::Large { name: name.clone() }.into());
+        }
+        Ok(())
+    }
+}
+
+struct Transcript<F>(F);
+
+impl<'de, F: FnMut(Entry) -> bool> Visitor<'de> for Transcript<F> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a list of Discord messages")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<(), A::Error> {
+        while let Some(message) = rows.next_element::<Message>()? {
+            if !(self.0)(Entry {
+                id: message.id,
+                content: message.content.unwrap_or_default(),
+                timestamp: message.timestamp,
+                attachments: message.attachments.unwrap_or_default(),
+            }) {
+                return Err(serde::de::Error::custom("message processing stopped"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -261,17 +416,23 @@ impl Source {
             name: name.to_owned(),
             source,
         };
+        let mut bytes = Vec::new();
+        let mut read = |input: &mut dyn Read| {
+            input
+                .take(MAX_FILE + 1)
+                .read_to_end(&mut bytes)
+                .map_err(fault)
+        };
         match self {
-            Self::Folder(root) => fs::read(root.join(name)).map_err(fault),
-            Self::Zip(archive) => {
-                let mut bytes = Vec::new();
-                archive
-                    .by_name(name)?
-                    .read_to_end(&mut bytes)
-                    .map_err(fault)?;
-                Ok(bytes)
-            }
+            Self::Folder(root) => read(&mut File::open(root.join(name)).map_err(fault)?)?,
+            Self::Zip(archive) => read(&mut archive.by_name(name)?)?,
+        };
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(Error::Large {
+                name: name.to_owned(),
+            });
         }
+        Ok(bytes)
     }
 
     fn json<T: DeserializeOwned>(&mut self, name: &str) -> Result<T, Error> {
@@ -292,9 +453,10 @@ fn walk(folder: &Path, prefix: &str, depth: usize, names: &mut Vec<String>) -> R
     for entry in fs::read_dir(folder).map_err(fault)? {
         let entry = entry.map_err(fault)?;
         let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if !entry.file_type().map_err(fault)?.is_dir() {
+        let kind = entry.file_type().map_err(fault)?;
+        if kind.is_file() {
             names.push(name);
-        } else if depth > 1 {
+        } else if kind.is_dir() && depth > 1 {
             walk(&entry.path(), &format!("{name}/"), depth - 1, names)?;
         }
     }
@@ -349,6 +511,49 @@ mod tests {
             fs::write(path, text).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn interrupted_import_rolls_back() {
+        let root = folder(str::to_owned);
+        let mut package = Package::open(root.path()).unwrap();
+        let archive = crate::archive::Archive::memory();
+        let result = archive.import_until(&mut package, None, |_, _, count| count < 2);
+        assert!(matches!(result, Err(crate::archive::Error::Cancelled)));
+        assert_eq!(archive.owner().unwrap(), None);
+        assert!(archive.load(Id::new(100)).unwrap().is_none());
+        let mut progress = Vec::new();
+        archive
+            .import(&mut package, None, |done, _| progress.push(done))
+            .unwrap();
+        assert_eq!(progress, [1, 2, 3]);
+    }
+
+    #[test]
+    fn malformed_tail_rolls_back_batches() {
+        use std::fmt::Write as _;
+        let root = folder(str::to_owned);
+        let transcript = root.path().join("messages/c100/messages.json");
+        let mut rows = String::from("[");
+        for id in 1..=513 {
+            write!(rows, r#"{{"ID":{id}}},"#).unwrap();
+        }
+        fs::write(transcript, rows).unwrap();
+        let mut package = Package::open(root.path()).unwrap();
+        let archive = crate::archive::Archive::memory();
+        let scope = Scope {
+            all: true,
+            ..Scope::default()
+        };
+        assert!(
+            archive
+                .plan(Id::new(9), &scope, Id::new(0), None, Some(&mut package))
+                .is_err()
+        );
+        assert!(archive.pending(Id::new(9), None).unwrap().is_empty());
+        assert!(archive.import(&mut package, None, |_, _| {}).is_err());
+        assert_eq!(archive.owner().unwrap(), None);
+        assert_eq!(archive.messages(Id::new(100)).unwrap(), 0);
     }
 
     fn check(mut package: Package) {
@@ -458,6 +663,9 @@ mod tests {
             id: Id::new(id),
             guild: guild.map(Id::new),
             label: String::new(),
+            kind: Some(u8::from(guild.is_none())),
+            server: None,
+            parent: None,
             file: String::new(),
             csv: false,
         };

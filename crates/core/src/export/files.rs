@@ -49,6 +49,9 @@ impl<'a> Files<'a> {
         let hash = blake3::Hash::from_bytes(*hash);
         let link = format!("media/{hash}.{}", extension(filename));
         let path = self.folder.join(&link);
+        if let Some(db) = self.archive.home() {
+            super::protect(db, &path)?;
+        }
         let source = self.store.path(hash.as_bytes());
         let mut input = match File::open(source) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

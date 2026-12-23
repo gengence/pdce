@@ -6,7 +6,6 @@ inheritedBy:
 fileGroups:
   sources:
     - "src/**/*"
-    - "build.rs"
     - "Cargo.toml"
   tests:
     - "tests/**/*"

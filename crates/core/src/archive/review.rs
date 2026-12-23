@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::discord::Message;
 
@@ -38,6 +38,13 @@ impl Archive {
         let before = before.unwrap_or(Id::MAX);
         let tx = self.db.transaction()?;
         let version = version(&tx)?;
+        if let Some(owner) = tx
+            .query_row("SELECT owner FROM profile", [], |row| row.get::<_, Id>(0))
+            .optional()?
+            && owner != author
+        {
+            return Err(Error::Account(owner));
+        }
         tx.execute_batch("CREATE TEMP TABLE review (channel INTEGER, id INTEGER) STRICT")?;
         let mut total = 0;
         let mut matched = 0;
@@ -81,6 +88,10 @@ impl Archive {
 }
 
 impl Review {
+    pub fn lock(&self) -> Result<Option<std::fs::File>, Error> {
+        self.archive.lock()
+    }
+
     #[must_use]
     pub fn total(&self) -> usize {
         self.total
@@ -129,11 +140,18 @@ impl Review {
             return Err(Error::Changed);
         }
         tx.execute(
-            "INSERT INTO removal (channel, id, author)
-             SELECT channel, id, ?1 FROM review WHERE true
-             ON CONFLICT (channel, id) DO UPDATE SET state = 0, detail = NULL
-             WHERE removal.state = 3",
+            "INSERT INTO profile (id, owner) VALUES (1, ?1) ON CONFLICT DO NOTHING",
             [author],
+        )?;
+        let plan = tx
+            .prepare("INSERT INTO plan (author) VALUES (?1)")?
+            .insert([author])?;
+        tx.execute(
+            "INSERT INTO removal (channel, id, author, plan)
+             SELECT channel, id, ?1, ?2 FROM review WHERE true
+             ON CONFLICT (channel, id) DO UPDATE SET state = 0, detail = NULL, plan = excluded.plan, preview = NULL
+             WHERE removal.state = 3 AND removal.author = excluded.author",
+            params![author, plan],
         )?;
         let batches = super::batches(
             tx.prepare("SELECT channel, id FROM review ORDER BY rowid")?

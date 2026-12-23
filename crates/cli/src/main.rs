@@ -45,6 +45,15 @@ enum Command {
     },
     #[command(about = "List direct message channels")]
     Dms,
+    #[command(
+        about = "Import your messages from a Discord data package without contacting Discord"
+    )]
+    Import {
+        #[arg(help = "Package zip or extracted directory")]
+        path: PathBuf,
+        #[arg(long, help = "Owner ID for packages without account details")]
+        account: Option<Id>,
+    },
     #[command(about = "Fetch new messages into the archive")]
     Sync(Sync),
     #[command(about = "Download missing attachments for archived messages without syncing")]
@@ -242,6 +251,22 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Guilds => list::guilds(&client()?).await,
         Command::Channels { guild } => list::channels(&client()?, guild).await,
         Command::Dms => list::dms(&client()?).await,
+        Command::Import { path, account } => {
+            let mut package = pdce_core::package::Package::open(&path)?;
+            let meter = output::Meter::new();
+            let report = store(db)?.import(&mut package, account, |done, total| {
+                meter.show(format_args!("{done}/{total} channels imported"));
+            })?;
+            meter.clear();
+            eprintln!(
+                "imported {} messages from {} channels for account {} ({} already archived)",
+                report.messages,
+                report.channels.len(),
+                report.author,
+                report.existing
+            );
+            Ok(())
+        }
         Command::Sync(args) => {
             let scope = Scope::from(args.select);
             let mut archive = store(db)?;
@@ -267,7 +292,7 @@ async fn run(cli: Cli) -> Result<()> {
                     "channel {channel} is not in the archive"
                 );
             }
-            let (after, before) = range(args.after, args.before);
+            let (after, before) = range(args.after, args.before)?;
             let options = media::Options {
                 after,
                 before,
@@ -275,56 +300,75 @@ async fn run(cli: Cli) -> Result<()> {
                 ..media::Options::default()
             };
             let client = token.as_ref().map(|_| client()).transpose()?;
+            if let Some(client) = &client {
+                archive.check(client.me().await?.id)?;
+            }
             transfer::media(client.as_ref(), &archive, &channels, options).await
         }
-        Command::Export(args) => {
-            let download = args.attachments.download_media;
-            let media = args.attachments.media || download;
-            if media {
-                anyhow::ensure!(
-                    !matches!(args.format, Format::Json),
-                    "attachment export requires --format html, text or csv"
-                );
-            }
-            let (after, before) = range(args.after, args.before);
-            let plan = transfer::Plan {
-                scope: Scope::from(args.select),
-                output: args.output,
-                media,
-                after,
-                before,
-                parallel: args.parallel,
-                format: args.format.into(),
-                zone: if args.utc {
-                    TimeZone::UTC
-                } else {
-                    TimeZone::system()
-                },
-            };
-            if args.source.offline {
-                transfer::offline(&store(db)?, &plan)
-            } else if args.source.archive || download {
-                transfer::archived(&client()?, &mut store(db)?, &plan, download).await
-            } else {
-                transfer::direct(&client()?, &plan).await
-            }
-        }
+        Command::Export(args) => export_messages(args, db, client).await,
         Command::Delete(delete::Delete::Plan(args)) => {
-            delete::plan(client, &mut store(db)?, args).await
+            delete::plan(client, &store(db)?, args).await
         }
-        Command::Delete(delete::Delete::Show { list }) => delete::show(&store(db)?, list),
+        Command::Delete(delete::Delete::Show { plan, list }) => {
+            delete::show(&store(db)?, plan, list)
+        }
         Command::Delete(delete::Delete::Apply(args)) => {
             delete::apply(&client()?, &store(db)?, &args).await
         }
-        Command::Delete(delete::Delete::Clear) => delete::clear(&store(db)?),
+        Command::Delete(delete::Delete::Clear { plan }) => delete::clear(&store(db)?, plan),
     }
 }
 
-fn range(after: Option<Timestamp>, before: Option<Timestamp>) -> (Id, Option<Id>) {
+async fn export_messages(
+    args: Export,
+    db: Option<PathBuf>,
+    client: impl Fn() -> Result<Client>,
+) -> Result<()> {
+    let download = args.attachments.download_media;
+    let media = args.attachments.media || download;
+    if media {
+        anyhow::ensure!(
+            !matches!(args.format, Format::Json),
+            "attachment export requires --format html, text or csv"
+        );
+    }
+    let (after, before) = range(args.after, args.before)?;
+    let path = database(db.clone())?;
+    if let Some(output) = &args.output {
+        export::protect(&path, output)?;
+    }
+    let plan = transfer::Plan {
+        db: path,
+        scope: Scope::from(args.select),
+        output: args.output,
+        media,
+        after,
+        before,
+        parallel: args.parallel,
+        format: args.format.into(),
+        zone: if args.utc {
+            TimeZone::UTC
+        } else {
+            TimeZone::system()
+        },
+    };
+    if args.source.offline {
+        transfer::offline(&store(db)?, &plan)
+    } else if args.source.archive || download {
+        transfer::archived(&client()?, &mut store(db)?, &plan, download).await
+    } else {
+        transfer::direct(&client()?, &plan).await
+    }
+}
+
+fn range(after: Option<Timestamp>, before: Option<Timestamp>) -> Result<(Id, Option<Id>)> {
+    if let (Some(start), Some(end)) = (after, before) {
+        anyhow::ensure!(start < end, "--after must be earlier than --before");
+    }
     let after = after.map_or(Id::new(0), |time| {
         Id::new(bound(time).get().saturating_sub(1))
     });
-    (after, before.map(bound))
+    Ok((after, before.map(bound)))
 }
 
 fn connect(token: Option<&str>, bot: bool) -> Result<Client> {
@@ -341,14 +385,21 @@ fn connect(token: Option<&str>, bot: bool) -> Result<Client> {
 }
 
 fn store(db: Option<PathBuf>) -> Result<Archive> {
-    let path = db
-        .or_else(archive::path)
-        .context("cannot find a place for the archive: pass --db or set PDCE_DB")?;
-    Ok(Archive::open(&path)?)
+    Ok(Archive::open(&database(db)?)?)
+}
+
+fn database(db: Option<PathBuf>) -> Result<PathBuf> {
+    db.or_else(archive::path)
+        .context("cannot find a place for the archive: pass --db or set PDCE_DB")
 }
 
 fn bound(time: Timestamp) -> Id {
-    Id::from_millis(u64::try_from(time.as_millisecond()).unwrap_or(0))
+    let millis = u64::try_from(time.as_millisecond()).unwrap_or(0);
+    if millis >= Id::MAX.millis() {
+        Id::MAX
+    } else {
+        Id::from_millis(millis)
+    }
 }
 
 fn moment(text: &str) -> Result<Timestamp, jiff::Error> {
@@ -388,7 +439,10 @@ mod tests {
         assert!(Cli::try_parse_from(["pdce", "sync", "--all", "--no-threads"]).is_ok());
         assert!(Cli::try_parse_from(["pdce", "delete", "plan"]).is_err());
         assert!(Cli::try_parse_from(["pdce", "delete", "plan", "--dms"]).is_ok());
-        assert!(Cli::try_parse_from(["pdce", "delete", "apply", "--limit", "5"]).is_ok());
+        assert!(Cli::try_parse_from(["pdce", "delete", "apply", "--limit", "5"]).is_err());
+        assert!(
+            Cli::try_parse_from(["pdce", "delete", "apply", "--plan", "1", "--limit", "5"]).is_ok()
+        );
     }
 
     #[test]
@@ -448,8 +502,10 @@ mod tests {
         let time = moment("2016-04-30T11:18:25.796Z").unwrap();
         assert_eq!(bound(time).millis(), 1_462_015_105_796);
         assert_eq!(bound(Timestamp::UNIX_EPOCH), Id::new(0));
-        assert_eq!(range(None, None), (Id::new(0), None));
-        let (after, before) = range(Some(time), Some(time));
+        assert_eq!(range(None, None).unwrap(), (Id::new(0), None));
+        assert!(range(Some(time), Some(time)).is_err());
+        let (after, _) = range(Some(time), None).unwrap();
+        let (_, before) = range(None, Some(time)).unwrap();
         assert_eq!(after.get() + 1, bound(time).get());
         assert_eq!(before, Some(bound(time)));
     }

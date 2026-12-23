@@ -88,11 +88,19 @@ fn export(
     };
     let exported = Timestamp::now();
     let folder = parent.join(format!("pdce-{}", exported.strftime("%Y%m%d-%H%M%S-%3f")));
+    if let Some(db) = archive.home() {
+        pdce_core::export::protect(db, &folder)?;
+    }
     fs::create_dir(&folder)?;
     let mut warning = None;
     if request.media == Media::Download {
         progress("Checking attachments…".to_owned());
         let client = request.account.connect()?;
+        if let Some(client) = &client
+            && archive.owner()?.is_some()
+        {
+            archive.check(block_on(client.me())?.id)?;
+        }
         let web = Web::new(client.as_ref())?;
         let store = Store::beside(
             archive
@@ -201,6 +209,59 @@ mod tests {
             assert!(!report.folder.join("media").exists());
             Ok(())
         })).unwrap();
+    }
+
+    #[test]
+    fn offline_package() -> Result<()> {
+        use pdce_core::package::Package;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let folder = root.join("Messages/c2");
+        fs::create_dir_all(&folder)?;
+        fs::create_dir(root.join("Account"))?;
+        fs::write(
+            root.join("Account/user.json"),
+            r#"{"id":"9","username":"Ada"}"#,
+        )?;
+        fs::write(
+            folder.join("channel.json"),
+            r#"{"id":"2","type":"DM","name":"Example"}"#,
+        )?;
+        fs::write(
+            folder.join("messages.json"),
+            r#"[{"ID":"3","Contents":"Hello","Attachments":"https://example.org/photo.png"}]"#,
+        )?;
+        let mut package = Package::open(root)?;
+        let archive = Archive::open(&root.join("archive.db"))?;
+        let imported = archive.import(&mut package, None, |_, _| {})?;
+        let history = archive.history(Id::new(2), Id::new(0), None, "hello")?;
+        assert_eq!(history.items[0].author, "Ada");
+        assert_eq!(history.items[0].files, ["photo.png"]);
+        let request = Request {
+            channels: imported.channels.clone(),
+            format: Format::Json,
+            media: Media::Links,
+            dates: Dates::default(),
+            account: Account {
+                token: String::new(),
+                bot: false,
+            },
+        };
+        let report = export(&archive, root, request, |_| {})?;
+        let path = fs::read_dir(report.folder)?.next().unwrap()?.path();
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        assert_eq!(data["messages"][0]["content"], "Hello");
+        let review = archive.review(
+            imported.author,
+            &imported.channels,
+            Id::new(0),
+            None,
+            None,
+            false,
+        )?;
+        assert_eq!(review.total(), 1);
+        assert_eq!(review.page(0, 1)?[0].message, Id::new(3));
+        Ok(())
     }
 
     #[test]

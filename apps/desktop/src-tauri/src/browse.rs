@@ -155,6 +155,7 @@ pub(super) async fn sync_channels(
         };
         ensure!(!targets.is_empty(), "No readable channels found.");
         let mut archive = store()?;
+        archive.bind(block_on(client.me())?.id)?;
         let reports = block_on(sync::run(
             &client,
             &mut archive,

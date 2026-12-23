@@ -21,7 +21,7 @@
   type Plan = {
     serial: number;
     author: string;
-    name: string;
+    name: string | null;
     channels: number;
     total: number;
     size: number;
@@ -39,6 +39,7 @@
     channels,
     entries,
     account,
+    owner,
     dates,
     limit,
     pending = $bindable(),
@@ -47,6 +48,7 @@
     channels: string[];
     entries: Entry[];
     account: Account;
+    owner: string | null;
     dates: Dates;
     limit: number | null;
     pending: boolean;
@@ -73,7 +75,7 @@
     }),
   );
 
-  async function review() {
+  async function review(offline: boolean) {
     if (disabled || open) return;
     plan = null;
     report = null;
@@ -87,7 +89,7 @@
     try {
       plan = await invoke<Plan>("review", {
         channels,
-        account,
+        account: offline ? null : account,
         dates,
         limit,
         pending,
@@ -168,7 +170,14 @@
   }
 </script>
 
-<Button {disabled} onclick={review}>Review</Button>
+<div class="flex gap-2">
+  {#if owner}
+    <Button variant="outline" {disabled} onclick={() => review(true)}
+      >Preview offline</Button
+    >
+  {/if}
+  <Button {disabled} onclick={() => review(false)}>Review</Button>
+</div>
 
 <Dialog.Root
   bind:open={
@@ -193,10 +202,10 @@
       </Dialog.Title>
       {#if plan && plan.total && !running && !report && !error}
         <Dialog.Description>
-          @{plan.name} ({plan.author}) · {tally(plan.total, "message")} in {tally(
-            plan.channels,
-            "channel",
-          )}
+          {plan.name ? "@" + plan.name : "Offline review"} ({plan.author}) · {tally(
+            plan.total,
+            "message",
+          )} in {tally(plan.channels, "channel")}
         </Dialog.Description>
       {/if}
     </Dialog.Header>
@@ -249,7 +258,9 @@
       </p>
     {:else if !plan.total}
       <p class="text-muted-foreground">
-        No {pending ? "pending" : "matching"} messages from @{plan.name}.
+        No {pending ? "pending" : "matching"} messages from {plan.name
+          ? "@" + plan.name
+          : plan.author}.
       </p>
       <Dialog.Footer>
         <Button variant="outline" onclick={cancel}>Close</Button>
@@ -308,28 +319,36 @@
           {/key}
         </ScrollArea>
       </div>
-      <Field.Field>
-        <Field.Label for="confirm"
-          >Type {plan.total} to permanently delete these messages from Discord</Field.Label
-        >
-        <Input
-          id="confirm"
-          inputmode="numeric"
-          autocomplete="off"
-          bind:value={answer}
-          disabled={loading}
-        />
-      </Field.Field>
-      <Dialog.Footer>
-        <Button variant="outline" onclick={cancel} disabled={loading}
-          >Cancel</Button
-        >
-        <Button
-          variant="destructive"
-          disabled={loading || answer !== String(plan.total)}
-          onclick={apply}>Delete</Button
-        >
-      </Dialog.Footer>
+      {#if !plan.name}
+        <p class="text-sm text-muted-foreground">
+          This preview is offline. Close it and enter the account token to
+          review and delete on Discord.
+        </p>
+        <Dialog.Footer><Button onclick={cancel}>Done</Button></Dialog.Footer>
+      {:else}
+        <Field.Field>
+          <Field.Label for="confirm"
+            >Type {plan.total} to permanently delete these messages from Discord</Field.Label
+          >
+          <Input
+            id="confirm"
+            inputmode="numeric"
+            autocomplete="off"
+            bind:value={answer}
+            disabled={loading}
+          />
+        </Field.Field>
+        <Dialog.Footer>
+          <Button variant="outline" onclick={cancel} disabled={loading}
+            >Cancel</Button
+          >
+          <Button
+            variant="destructive"
+            disabled={loading || answer !== String(plan.total)}
+            onclick={apply}>Delete</Button
+          >
+        </Dialog.Footer>
+      {/if}
     {/if}
   </Dialog.Content>
 </Dialog.Root>

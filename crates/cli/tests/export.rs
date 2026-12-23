@@ -49,3 +49,44 @@ fn offline_export() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rejects_archive_destinations_and_reports_missing_channels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = root.join("archive.db");
+    let archive = Archive::open(&db)?;
+    archive.save_channel(&Record::parse(serde_json::from_str(
+        r#"{"id":"1","type":1}"#,
+    )?)?)?;
+    fs::create_dir(root.join("archive.media"))?;
+    fs::hard_link(&db, root.join("alias"))?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pdce"));
+    command
+        .current_dir(root)
+        .env_remove("PDCE_TOKEN")
+        .env("PDCE_DB", &db)
+        .args(["export", "--offline", "1"]);
+    for name in [
+        "./archive.db",
+        "archive.db-wal",
+        "archive.db-shm",
+        "archive.db-journal",
+        "archive.media/file",
+        "alias",
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_pdce"))
+            .current_dir(root)
+            .env_remove("PDCE_TOKEN")
+            .env("PDCE_DB", &db)
+            .args(["export", "--offline", "1", "-o", name])
+            .output()?;
+        assert!(!result.status.success(), "{result:?}");
+        assert!(String::from_utf8(result.stderr)?.contains("archive storage"));
+    }
+    let result = command.args(["999", "-o", "out"]).output()?;
+    assert!(!result.status.success());
+    assert_eq!(fs::read_dir(root.join("out"))?.count(), 1);
+    assert!(Archive::open(&db)?.load(Id::new(1))?.is_some());
+    Ok(())
+}

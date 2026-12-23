@@ -1,0 +1,39 @@
+$schema: "./.moon/cache/schemas/project.json"
+
+language: "javascript"
+
+fileGroups:
+  scripts:
+    - "scripts/**/*.mjs"
+    - ".prototools"
+    - "package.json"
+    - "pnpm-lock.yaml"
+    - "pnpm-workspace.yaml"
+
+tasks:
+  lint:
+    command: "pnpm run lint"
+    inputs:
+      - "@group(scripts)"
+      - "eslint.config.mjs"
+  format:
+    command: "prettier --write scripts eslint.config.mjs"
+    preset: "utility"
+  test:
+    command: "pnpm run test"
+    inputs:
+      - "@group(scripts)"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/*/Cargo.toml"
+      - "apps/desktop/package.json"
+      - "apps/desktop/src-tauri/Cargo.toml"
+      - "apps/desktop/src-tauri/tauri.conf.json"
+      - "rust-toolchain.toml"
+    options:
+      cache: false
+  package:
+    command: "pnpm run dist"
+    preset: "utility"
+    options:
+      cache: false

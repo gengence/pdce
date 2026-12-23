@@ -171,6 +171,10 @@ pub async fn apply_until<R: Remover>(
                     Outcome::Failed(_) => summary.failed += 1,
                 }
             }
+            Event::Stop {
+                error: discord::Error::Cancelled,
+                ..
+            } => return Ok(()),
             Event::Stop { channel, error } => {
                 if let discord::Error::Unauthorized = error {
                     return Err(error.into());
