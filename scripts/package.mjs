@@ -113,7 +113,7 @@ function packageCli() {
     native === "macos"
       ? "/usr/bin/tar"
       : native === "windows"
-        ? "tar.exe"
+        ? join(process.env.SystemRoot, "System32", "tar.exe")
         : "tar";
   for (const path of ["LICENSE", "README.md"])
     copyFileSync(path, join(stage, path));
