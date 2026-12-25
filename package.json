@@ -2,5 +2,17 @@
   "name": "pdce",
   "private": true,
   "license": "GPL-3.0-or-later",
-  "packageManager": "pnpm@12.3.4"
+  "scripts": {
+    "lint": "eslint scripts eslint.config.mjs && prettier --check .",
+    "format": "prettier --write .",
+    "test": "node --test \"scripts/**/*.test.mjs\"",
+    "dist": "node scripts/package.mjs --build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3"
+  },
+  "packageManager": "pnpm@12.30.1"
 }

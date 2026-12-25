@@ -59,7 +59,7 @@ impl<'a, W: Write> Text<'a, W> {
             zone: &self.options.zone,
         };
         let out = &mut self.out;
-        let time = post.time();
+        let time = post.id.time();
         let author = post
             .author
             .as_ref()

@@ -12,6 +12,11 @@ export type Selection =
   { listed: string[] } | { manual: { account: Account; channels: string[] } };
 
 export const U32_MAX = 4294967295;
+const ID_MAX = 9223372036854775807n;
+
+export function snowflake(text: string) {
+  return /^[1-9]\d{0,18}$/.test(text) && BigInt(text) < ID_MAX;
+}
 
 export function tally(value: number, noun: string) {
   return value.toLocaleString() + " " + noun + (value === 1 ? "" : "s");

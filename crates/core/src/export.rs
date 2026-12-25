@@ -16,14 +16,17 @@ use std::{
 use jiff::{Timestamp, tz::TimeZone};
 
 use self::{csv::Csv, html::Html, json::Json, post::Post, text::Text};
-pub use self::{files::Files, pending::Pending};
+pub use self::{
+    files::Files,
+    pending::{Pending, protect},
+};
 use crate::{
     Id,
     archive::{Archive, Stored},
     discord::{Channel, Guild},
 };
 
-pub const VERSION: u32 = 1;
+const VERSION: u32 = 1;
 
 const LENGTH: usize = 120;
 

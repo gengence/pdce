@@ -1,6 +1,9 @@
 <script lang="ts">
   import Delete from "./Delete.svelte";
   import Sync from "./Sync.svelte";
+  import Import from "./Import.svelte";
+  import Messages from "./Messages.svelte";
+  import BookOpen from "@lucide/svelte/icons/book-open";
   import { U32_MAX, filter, tally, type Entry, type Selection } from "./shared";
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -26,7 +29,7 @@
   const formats = [
     ["html", "HTML"],
     ["json", "JSON"],
-    ["text", "Text"],
+    ["text", "TXT"],
     ["csv", "CSV"],
   ] as const;
   const choices = [
@@ -37,6 +40,11 @@
   type Format = (typeof formats)[number][0];
   type Media = (typeof choices)[number][0];
   let entries = $state<Entry[]>([]);
+  let reading = $state<Entry | null>(null);
+  let visible = $state(100);
+  let importing = $state(false);
+  let stopping = $state(false);
+  let owner = $state<string | null>(null);
   let selected = $state<string[]>([]);
   let search = $state("");
   let deleting = $state(false);
@@ -45,7 +53,7 @@
   const badLimit = $derived(
     Boolean(limit) && (!/^[1-9]\d*$/.test(limit) || Number(limit) > U32_MAX),
   );
-  let format = $state<Format>("html");
+  let format = $state<Format>("json");
   let media = $state<Media>("links");
   let utc = $state(false);
   let token = $state("");
@@ -63,6 +71,10 @@
   const filtered = $derived(Boolean(from || through));
   const shown = $derived(filter(entries, search));
   const ids = $derived(new Set(selected));
+  const hidden = $derived(
+    selected.length -
+      shown.slice(0, visible).filter((entry) => ids.has(entry.id)).length,
+  );
   const all = $derived(shown.length > 0 && shown.every((e) => ids.has(e.id)));
   const count = $derived(
     entries.reduce((n, e) => n + (ids.has(e.id) ? e.messages : 0), 0),
@@ -104,10 +116,13 @@
     selected = [...next];
   }
 
+  let active: Channel<string> | null = null;
+
   function progress() {
     const updates = new Channel<string>();
+    active = updates;
     updates.onmessage = (value) => {
-      status = value;
+      if (active === updates) status = value;
     };
     return updates;
   }
@@ -123,14 +138,63 @@
     } catch (reason) {
       error = String(reason);
     } finally {
+      active = null;
       status = "";
     }
   }
 
   async function load() {
-    entries = await invoke<Entry[]>("library");
+    const library = await invoke<{ entries: Entry[]; owner: string | null }>(
+      "library",
+    );
+    entries = library.entries;
+    owner = library.owner;
     const available = new Set(entries.map((entry) => entry.id));
     selected = selected.filter((id) => available.has(id));
+  }
+
+  async function cancelImport() {
+    stopping = true;
+    try {
+      await invoke("cancel_import");
+    } catch (reason) {
+      error = String(reason);
+      stopping = false;
+    }
+  }
+
+  function importPackage(folder: boolean, account: string | null) {
+    void run("Choose a data package…", async () => {
+      importing = true;
+      stopping = false;
+      const result = await invoke<{
+        channels: string[];
+        author: string;
+        messages: number;
+        existing: number;
+      } | null>("import_package", {
+        folder,
+        owner: account,
+        progress: progress(),
+      }).finally(() => {
+        importing = false;
+      });
+      if (!result) {
+        if (stopping) notice = "Import cancelled. The archive is unchanged.";
+        return;
+      }
+      await load();
+      selected = result.channels;
+      search = "";
+      notice =
+        "Imported " +
+        tally(result.messages, "message") +
+        " for account " +
+        result.author +
+        " · " +
+        result.existing.toLocaleString() +
+        " already archived";
+    });
   }
 
   function sync(selection: Selection, full: boolean) {
@@ -202,6 +266,10 @@
 
 <ModeWatcher />
 
+{#if reading}
+  <Messages entry={reading} {dates} close={() => (reading = null)} />
+{/if}
+
 <div class="grid h-dvh grid-cols-[clamp(220px,28vw,320px)_minmax(0,1fr)]">
   <aside
     class="flex min-h-0 flex-col border-r bg-sidebar text-sidebar-foreground"
@@ -215,67 +283,111 @@
         aria-label="Reload archive"
         title="Reload archive"
         disabled={busy}
-        onclick={() => run("Loading archive…", load)}><RefreshCw /></Button
+        onclick={() => run("Loading archive…", load)}
       >
+        <RefreshCw />
+      </Button>
       <Sync {busy} {credentials} account={{ token, bot }} {sync} />
     </header>
     <div class="flex flex-col gap-2 p-3 pb-1">
+      <Import {busy} {importPackage} />
+      {#if owner}
+        <p class="truncate text-xs text-muted-foreground" title={owner}>
+          Account {owner}
+        </p>
+      {/if}
       <Input
         type="search"
         placeholder="Filter channels"
         aria-label="Filter channels"
         bind:value={search}
+        oninput={() => (visible = 100)}
       />
       <div class="flex items-center justify-between text-sm">
         <span class="text-muted-foreground">
-          {entries.length} archived
+          {shown.length}
+          {search ? "matches" : "archived"}
         </span>
         <Button
           variant="ghost"
           size="xs"
           disabled={busy || !shown.length}
           onclick={toggle}
-          >{all ? "Clear" : "Select"} {search ? "results" : "all"}</Button
         >
+          {all ? "Clear" : "Select"}
+          {search ? "results" : "all"}
+        </Button>
       </div>
+      {#if hidden > 0}
+        <div
+          class="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground"
+        >
+          <span>{hidden.toLocaleString()} selected outside this list</span>
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={busy}
+            onclick={() => (selected = [])}
+          >
+            Clear all
+          </Button>
+        </div>
+      {/if}
     </div>
     <ScrollArea class="min-h-0 flex-1">
       <div class="flex flex-col px-1.5 pb-3">
-        {#each shown as entry (entry.id)}
-          <label
-            class="flex cursor-pointer items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm hover:bg-sidebar-accent has-data-checked:bg-sidebar-accent has-disabled:cursor-default"
-            title={entry.label + " · " + entry.id}
-          >
-            <Checkbox
-              checked={ids.has(entry.id)}
-              onCheckedChange={(value) => {
-                selected = value
-                  ? [...selected, entry.id]
-                  : selected.filter((id) => id !== entry.id);
-              }}
-              disabled={busy}
-            />
-            <span class="min-w-0 flex-1 truncate">{entry.label}</span>
-            <span class="text-xs text-muted-foreground tabular-nums"
-              >{entry.messages.toLocaleString()}</span
+        {#each shown.slice(0, visible) as entry (entry.id)}
+          <div class="flex items-center">
+            <label
+              class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm hover:bg-sidebar-accent has-data-checked:bg-sidebar-accent has-disabled:cursor-default"
+              title={entry.label + " · " + entry.id}
             >
-          </label>
+              <Checkbox
+                checked={ids.has(entry.id)}
+                onCheckedChange={(value) => {
+                  selected = value
+                    ? [...selected, entry.id]
+                    : selected.filter((id) => id !== entry.id);
+                }}
+                disabled={busy}
+              />
+              <span class="min-w-0 flex-1 truncate">{entry.label}</span>
+              <span class="text-xs text-muted-foreground tabular-nums">
+                {entry.messages.toLocaleString()}
+              </span>
+            </label>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title="Browse archived messages"
+              aria-label={"Browse messages in " + entry.label}
+              disabled={busy || invalid || !entry.messages}
+              onclick={() => (reading = entry)}
+            >
+              <BookOpen />
+            </Button>
+          </div>
         {:else}
           {#if !busy}
             <Empty.Root class="p-4">
               <Empty.Header>
-                <Empty.Title class="text-sm"
-                  >{entries.length ? "No matches" : "No channels"}</Empty.Title
-                >
+                <Empty.Title class="text-sm">
+                  {entries.length ? "No matches" : "No channels"}
+                </Empty.Title>
                 {#if !entries.length}
-                  <Empty.Description
-                    >Sync channels to add them.</Empty.Description
-                  >
+                  <Empty.Description>
+                    Import a package or sync channels to add them.
+                  </Empty.Description>
                 {/if}
               </Empty.Header>
             </Empty.Root>
           {/if}
         {/each}
+        {#if shown.length > visible}
+          <Button variant="ghost" size="sm" onclick={() => (visible += 100)}>
+            Show more ({shown.length - visible} left)
+          </Button>
+        {/if}
       </div>
     </ScrollArea>
   </aside>
@@ -313,11 +425,9 @@
                 value={format}
                 onValueChange={(value) => (format = value as Format)}
               >
-                <Select.Trigger id="format" class="w-full"
-                  >{formats.find(
-                    ([value]) => value === format,
-                  )?.[1]}</Select.Trigger
-                >
+                <Select.Trigger id="format" class="w-full">
+                  {formats.find(([value]) => value === format)?.[1]}
+                </Select.Trigger>
                 <Select.Content>
                   {#each formats as [value, title] (value)}
                     <Select.Item {value} label={title} />
@@ -333,11 +443,9 @@
                   value={media}
                   onValueChange={(value) => (media = value as Media)}
                 >
-                  <Select.Trigger id="media" class="w-full"
-                    >{choices.find(
-                      ([value]) => value === media,
-                    )?.[1]}</Select.Trigger
-                  >
+                  <Select.Trigger id="media" class="w-full">
+                    {choices.find(([value]) => value === media)?.[1]}
+                  </Select.Trigger>
                   <Select.Content>
                     {#each choices as [value, title] (value)}
                       <Select.Item {value} label={title} />
@@ -370,9 +478,9 @@
               </div>
             </div>
             {#if invalid || dateError}
-              <Field.Error
-                >{invalid ? "From is after Through" : dateError}</Field.Error
-              >
+              <Field.Error>
+                {invalid ? "From is after Through" : dateError}
+              </Field.Error>
             {/if}
           </Field.Field>
           <div class="flex items-center justify-between">
@@ -387,8 +495,10 @@
               onclick={() => {
                 from = "";
                 through = "";
-              }}>Clear dates</Button
+              }}
             >
+              Clear dates
+            </Button>
           </div>
           {#if deleting}
             <Field.Field orientation="horizontal">
@@ -405,9 +515,9 @@
                 bind:value={limit}
               />
               {#if badLimit}
-                <Field.Error
-                  >Whole number from 1 to {U32_MAX.toLocaleString()}</Field.Error
-                >
+                <Field.Error>
+                  Whole number from 1 to {U32_MAX.toLocaleString()}
+                </Field.Error>
               {/if}
             </Field.Field>
           {/if}
@@ -423,16 +533,16 @@
       >
         {#if error}<span class="text-destructive">{error}</span>
         {:else if busy}
-          <span class="flex items-center gap-2 text-muted-foreground"
-            ><Spinner />{status}</span
-          >
+          <span class="flex items-center gap-2 text-muted-foreground">
+            <Spinner />{status}
+          </span>
         {:else if notice}
           {notice}
           {#if failures.length}
             <details class="mt-1">
-              <summary class="cursor-pointer text-destructive"
-                >{tally(failures.length, "channel")} failed</summary
-              >
+              <summary class="cursor-pointer text-destructive">
+                {tally(failures.length, "channel")} failed
+              </summary>
               {#each failures as failure (failure)}<p
                   class="text-muted-foreground"
                 >
@@ -451,7 +561,11 @@
             </p>{/if}
         {/if}
       </div>
-      {#if deleting}
+      {#if importing}
+        <Button variant="outline" disabled={stopping} onclick={cancelImport}>
+          {stopping ? "Stopping…" : "Cancel import"}
+        </Button>
+      {:else if deleting}
         <Delete
           disabled={busy ||
             !selected.length ||
@@ -460,6 +574,7 @@
             Boolean(dateError) ||
             badLimit}
           channels={selected}
+          {owner}
           {entries}
           {dates}
           account={{ token, bot }}
@@ -473,8 +588,10 @@
             total === null ||
             invalid ||
             Boolean(dateError)}
-          onclick={save}>Export</Button
+          onclick={save}
         >
+          Export
+        </Button>
       {/if}
     </footer>
   </main>

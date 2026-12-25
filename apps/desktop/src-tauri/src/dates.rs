@@ -38,17 +38,12 @@ impl Dates {
         }
         let midnight = |day: Date| -> Result<Id> {
             let time = day.to_zoned_datetime(zone.clone())?.timestamp();
-            let millis = u64::try_from(time.as_millisecond()).unwrap_or(0);
-            Ok(if millis >= Id::MAX.millis() {
-                Id::MAX
-            } else {
-                Id::from_millis(millis)
-            })
+            Ok(Id::from_time(time))
         };
         let after = start
             .map(midnight)
             .transpose()?
-            .map_or(Id::new(0), |id| Id::new(id.get().saturating_sub(1)));
+            .map_or(Id::new(0), Id::previous);
         let before = end.map(|day| midnight(day.tomorrow()?)).transpose()?;
         Ok((after, before))
     }

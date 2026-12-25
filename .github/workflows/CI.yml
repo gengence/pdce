@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v**", "cli-v**", "desktop-v**"]
+  pull_request:
+  merge_group:
+  workflow_call:
+    inputs:
+      component:
+        type: string
+      large:
+        type: boolean
+      public:
+        type: boolean
+    outputs:
+      component:
+        description: Validated package selection
+        value: ${{ jobs.validate.outputs.component }}
+      node:
+        description: Pinned Node.js version
+        value: ${{ jobs.validate.outputs.node }}
+      version:
+        description: Validated workspace version
+        value: ${{ jobs.validate.outputs.version }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' || github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  validate:
+    if: github.event.deleted != true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    outputs:
+      component: ${{ steps.release.outputs.component }}
+      node: ${{ steps.versions.outputs.node }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check
+        id: versions
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, pathlib, tomllib
+          tools = tomllib.loads(pathlib.Path(".prototools").read_text())
+          package = json.loads(pathlib.Path("package.json").read_text())
+          if package["packageManager"] != "pnpm@" + tools["pnpm"]:
+              raise SystemExit("Align the pnpm versions in package.json and .prototools")
+          print("node=" + tools["node"])
+          PY
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ steps.versions.outputs.node }}
+      - name: Validate release selection
+        id: release
+        run: node scripts/release.mjs
+        env:
+          COMPONENT: ${{ inputs.component }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --audit-level high
+      - run: pnpm run lint
+      - run: pnpm --dir apps/desktop run lint
+      - run: pnpm --dir apps/desktop run check
+      - run: cargo fmt --all --check
+      - run: pnpm run test
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
+        with:
+          arguments: --locked
+
+  check:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+          - os: ubuntu-24.04
+            platform: linux-x64
+          - os: xcode-27
+          - os: macos-26
+            platform: macos-arm64
+          - os: macos-15
+          - os: windows-2025
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ needs.validate.outputs.node }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - run: pnpm install --frozen-lockfile
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - if: inputs.public && runner.os == 'Linux'
+        run: |
+          cargo test --locked -p pdce-core discord::client::tests::gateway -- --ignored --exact
+          cargo test --locked -p pdce-core media::tests::live -- --ignored --exact
+      - name: Build
+        id: package
+        shell: bash
+        run: pnpm run dist "$COMPONENT"
+        env:
+          COMPONENT: ${{ needs.validate.outputs.component }}
+          PDCE_SMOKE_COUNT: ${{ inputs.large && '1000000' || '5000' }}
+      - if: matrix.platform
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pdce-${{ needs.validate.outputs.component }}-${{ matrix.platform }}-unsigned
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

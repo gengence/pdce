@@ -52,11 +52,6 @@ impl Post<'_> {
         self.kind == REPLY
     }
 
-    pub fn time(&self) -> Timestamp {
-        let millis = i64::try_from(self.id.millis()).unwrap_or(i64::MAX);
-        Timestamp::from_millisecond(millis).unwrap_or(Timestamp::MAX)
-    }
-
     pub fn notice(&self) -> Option<String> {
         let other = self.mentions.first();
         let named = |verb: &str, tail: &str| match other {
@@ -94,8 +89,8 @@ impl Post<'_> {
             .as_deref()?
             .parse()
             .ok()?;
-        let start = i64::try_from(self.id.millis()).ok()?;
-        Some((ended.as_millisecond() - start).max(0) / 60_000)
+        let start = self.id.time();
+        Some((ended.as_millisecond() - start.as_millisecond()).max(0) / 60_000)
     }
 }
 

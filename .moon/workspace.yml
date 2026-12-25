@@ -1,6 +1,7 @@
 $schema: "./cache/schemas/workspace.json"
 
 projects:
+  root: "."
   core: "crates/core"
   cli: "crates/cli"
   desktop: "apps/desktop"
@@ -9,3 +10,5 @@ projects:
 vcs:
   client: "git"
   defaultBranch: "master"
+
+telemetry: false

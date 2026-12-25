@@ -1,0 +1,3 @@
+apps/desktop/
+pnpm-lock.yaml
+crates/core/src/export/style.css

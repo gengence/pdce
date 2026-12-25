@@ -1,12 +1,11 @@
 use super::model::{Guild, Overwrite};
 use crate::Id;
 
-pub const ADMINISTRATOR: u64 = 1 << 3;
-pub const VIEW_CHANNEL: u64 = 1 << 10;
-pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+const ADMINISTRATOR: u64 = 1 << 3;
+const VIEW_CHANNEL: u64 = 1 << 10;
+const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 
-#[must_use]
-pub fn compute(guild: &Guild, user: Id, roles: &[Id], overwrites: &[Overwrite]) -> u64 {
+fn compute(guild: &Guild, user: Id, roles: &[Id], overwrites: &[Overwrite]) -> u64 {
     if guild.owner_id == Some(user) {
         return u64::MAX;
     }
@@ -44,7 +43,6 @@ pub fn compute(guild: &Guild, user: Id, roles: &[Id], overwrites: &[Overwrite]) 
     permissions
 }
 
-#[must_use]
 pub fn readable(guild: &Guild, user: Id, roles: &[Id], overwrites: &[Overwrite]) -> bool {
     let wanted = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
     compute(guild, user, roles, overwrites) & wanted == wanted

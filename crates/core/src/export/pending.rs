@@ -1,10 +1,61 @@
 use std::{
-    fs::File,
+    fs::{self, File},
     io,
     path::{Path, PathBuf},
 };
 
 use tempfile::{Builder, TempPath};
+
+fn resolve(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut rest = Vec::new();
+    let mut current = path.as_path();
+    loop {
+        match fs::canonicalize(current) {
+            Ok(mut full) => {
+                for part in rest.into_iter().rev() {
+                    if part == ".." {
+                        full.pop();
+                    } else {
+                        full.push(part);
+                    }
+                }
+                return Ok(full);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = current.parent() else {
+                    return Err(error);
+                };
+                rest.push(current.strip_prefix(parent).unwrap().as_os_str());
+                current = parent;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub fn protect(db: &Path, output: &Path) -> io::Result<()> {
+    let output = resolve(output)?;
+    let media = resolve(&db.with_extension("media"))?;
+    let db = resolve(db)?;
+    let conflict = || io::Error::other("export destination conflicts with archive storage");
+    if output.starts_with(media) {
+        return Err(conflict());
+    }
+    for suffix in ["", "-wal", "-shm", "-journal", ".lock"] {
+        let mut name = db.as_os_str().to_owned();
+        name.push(suffix);
+        let path = Path::new(&name);
+        if output == path
+            || (path.try_exists()?
+                && output.try_exists()?
+                && same_file::is_same_file(&output, path)?)
+        {
+            return Err(conflict());
+        }
+    }
+    Ok(())
+}
 
 pub struct Pending {
     part: TempPath,

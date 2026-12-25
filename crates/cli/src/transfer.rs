@@ -24,6 +24,7 @@ use crate::output::{Meter, Pending, Target, tally};
 pub struct Plan {
     pub scope: Scope,
     pub output: Option<PathBuf>,
+    pub db: PathBuf,
     pub media: bool,
     pub after: Id,
     pub before: Option<Id>,
@@ -55,7 +56,10 @@ pub async fn sync(
     full: bool,
     parallel: usize,
 ) -> Result<Synced> {
+    let author = client.me().await?.id;
+    archive.check(author)?;
     let (sources, names) = resolve(client, scope).await?;
+    archive.bind(author)?;
     let meter = Meter::new();
     let reports = sync::run(client, archive, &sources, full, parallel, |progress| {
         meter.show(format_args!(
@@ -203,7 +207,7 @@ pub async fn direct(client: &Client, plan: &Plan) -> Result<()> {
             parent.as_deref(),
             &source.channel.data,
         );
-        let (out, pending) = place.open(&name)?;
+        let (out, pending) = place.open(&name, &plan.db)?;
         Ok((Writer::new(out, &head, &options)?, pending))
     };
 
@@ -272,6 +276,7 @@ fn render(archive: &Archive, channels: &[Id], plan: &Plan, names: Names) -> Resu
         None
     };
     let exported = Timestamp::now();
+    let mut skipped = 0;
     let mut files = 0;
     let mut total = 0;
     for channel in channels {
@@ -279,6 +284,7 @@ fn render(archive: &Archive, channels: &[Id], plan: &Plan, names: Names) -> Resu
             if place.single() {
                 bail!("channel {channel} is not in the archive");
             }
+            skipped += 1;
             eprintln!("skipped {channel}: not in the archive");
             continue;
         };
@@ -286,7 +292,7 @@ fn render(archive: &Archive, channels: &[Id], plan: &Plan, names: Names) -> Resu
         let name = stored
             .name()
             .with_context(|| format!("the archive holds unreadable data for {channel}"))?;
-        let (out, pending) = place.open(&name)?;
+        let (out, pending) = place.open(&name, &plan.db)?;
         total += Writer::new(out, &head, &options)?.write_archive(
             archive,
             *channel,
@@ -313,6 +319,9 @@ fn render(archive: &Archive, channels: &[Id], plan: &Plan, names: Names) -> Resu
         tally(total, "message"),
         tally(files, "channel")
     );
+    if skipped > 0 {
+        bail!("{} missing from the archive", tally(skipped, "channel"));
+    }
     Ok(())
 }
 
@@ -342,14 +351,14 @@ impl Place {
         !matches!(self, Self::Folder(..))
     }
 
-    fn open(&self, name: &str) -> Result<Target> {
-        match self {
-            Self::Stdout => Ok(Pending::stdout()),
-            Self::File(path) => Pending::file(path),
-            Self::Folder(folder, extension) => {
-                Pending::file(&Path::new(folder).join(format!("{name}.{extension}")))
-            }
-        }
+    fn open(&self, name: &str, db: &Path) -> Result<Target> {
+        let path = match self {
+            Self::Stdout => return Ok(Pending::stdout()),
+            Self::File(path) => path.clone(),
+            Self::Folder(folder, extension) => folder.join(format!("{name}.{extension}")),
+        };
+        export::protect(db, &path)?;
+        Pending::file(&path)
     }
 }
 
@@ -408,7 +417,7 @@ fn summarize(verb: &str, reports: &[Report], titles: &HashMap<Id, String>) -> Re
     if failed > 0 {
         bail!("{} failed", tally(failed, "channel"));
     }
-    if done == 0 && !reports.is_empty() {
+    if done == 0 {
         bail!("no channel could be read");
     }
     Ok(())

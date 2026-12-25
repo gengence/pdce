@@ -28,13 +28,18 @@ pub enum Delete {
     Plan(Plan),
     #[command(about = "Show what is queued")]
     Show {
+        #[arg(long, help = "Only show this deletion plan")]
+        plan: Option<i64>,
         #[arg(long, help = "List each queued message")]
         list: bool,
     },
     #[command(about = "Delete the queued messages from Discord")]
     Apply(Apply),
-    #[command(about = "Empty the queue without deleting anything")]
-    Clear,
+    #[command(about = "Clear pending and failed messages from one plan")]
+    Clear {
+        #[arg(long, help = "Plan ID from delete show")]
+        plan: i64,
+    },
 }
 
 #[derive(Args)]
@@ -65,6 +70,8 @@ pub struct Plan {
 
 #[derive(Args)]
 pub struct Apply {
+    #[arg(long, help = "Plan ID from delete show")]
+    plan: i64,
     #[arg(long, value_name = "N", help = "Delete at most this many messages")]
     limit: Option<usize>,
     #[arg(
@@ -80,70 +87,41 @@ pub struct Apply {
 
 pub async fn plan(
     client: impl Fn() -> Result<Client>,
-    archive: &mut Archive,
+    archive: &Archive,
     args: Plan,
 ) -> Result<()> {
-    let (after, before) = range(args.after, args.before);
+    let (after, before) = range(args.after, args.before)?;
     let scope = Scope::from(args.select);
-    let mut messages = 0;
-    let mut channels = 0;
-    let owner = if let Some(path) = &args.package {
-        let mut package = Package::open(path)?;
-        let author = match package.user() {
-            Some(author) => author,
-            None => client()?.me().await?.id,
-        };
-        for listing in package.channels().to_vec() {
-            if !listing.matches(&scope) {
-                continue;
-            }
-            let entries = package.messages(&listing)?;
-            let wanted: Vec<_> = entries
-                .iter()
-                .filter(|entry| entry.id > after && before.is_none_or(|before| entry.id < before))
-                .map(|entry| (entry.id, entry.content.as_str()))
-                .collect();
-            if wanted.is_empty() {
-                continue;
-            }
-            let count = archive.enqueue(author, listing.id, &listing.label, wanted)?;
-            messages += count;
-            channels += usize::from(count > 0);
-        }
-        format!("account {author}")
-    } else {
-        let me = client()?.me().await?;
-        for channel in archive.select(&scope)? {
-            let count = archive.queue(me.id, channel, after, before)?;
-            messages += count;
-            channels += usize::from(count > 0);
-        }
-        me.title().to_owned()
+    let mut package = args.package.as_deref().map(Package::open).transpose()?;
+    let author = match package.as_ref().map_or(archive.owner()?, Package::user) {
+        Some(author) => author,
+        None => client()?.me().await?.id,
     };
-    if messages == 0 {
-        eprintln!("nothing new to queue for {owner}");
+    let plan = archive.plan(author, &scope, after, before, package.as_mut())?;
+    if plan.messages == 0 {
+        eprintln!("nothing new to queue for account {author}");
         return Ok(());
     }
+    let id = plan.id;
     eprintln!(
-        "queued {} from {} for {owner}",
-        tally(messages, "message"),
-        tally(channels, "channel")
+        "plan {id} queued {} from {} for account {author}",
+        tally(plan.messages, "message"),
+        tally(plan.channels, "channel")
     );
-    eprintln!("review with `pdce delete show --list`, then run `pdce delete apply`");
+    eprintln!(
+        "review with `pdce delete show --plan {id} --list`, then run `pdce delete apply --plan {id}`"
+    );
     Ok(())
 }
 
-pub fn show(archive: &Archive, list: bool) -> Result<()> {
+pub fn show(archive: &Archive, plan: Option<i64>, list: bool) -> Result<()> {
     let mut out = stdout();
     if list {
-        archive.queued(|channel, message, content| {
-            let time = i64::try_from(message.millis())
-                .ok()
-                .and_then(|millis| Timestamp::from_millisecond(millis).ok())
-                .map(|time| format!("{time:.3}"))
-                .unwrap_or_default();
+        archive.queued(plan, |id, channel, message, content| {
+            let time = message.time();
             let text = brief(content.unwrap_or_default());
-            writeln!(out, "{channel}\t{message}\t{time}\t{text}").map_err(anyhow::Error::from)
+            writeln!(out, "{id}\t{channel}\t{message}\t{time:.3}\t{text}")
+                .map_err(anyhow::Error::from)
         })?;
         out.flush()?;
         return Ok(());
@@ -152,11 +130,14 @@ pub fn show(archive: &Archive, list: bool) -> Result<()> {
     let mut done = 0;
     let mut failed = 0;
     for row in archive.tally()? {
+        if plan.is_some_and(|id| id != row.plan) {
+            continue;
+        }
         let label = archive.label(row.channel)?;
         writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{label}",
-            row.channel, row.pending, row.deleted, row.gone, row.failed
+            "{}\t{}\t{}\t{}\t{}\t{}\t{label}",
+            row.plan, row.channel, row.pending, row.deleted, row.gone, row.failed
         )?;
         pending += row.pending;
         done += row.deleted + row.gone;
@@ -176,14 +157,15 @@ pub async fn apply(client: &Client, archive: &Archive, args: &Apply) -> Result<(
             tally(others, "message")
         );
     }
-    let batches = archive.pending(me.id, args.limit)?;
+    let _lock = archive.lock()?;
+    let batches = archive.planned(me.id, args.plan, args.limit)?;
     let total: usize = batches.iter().map(|batch| batch.messages.len()).sum();
     if total == 0 {
         eprintln!("nothing to delete");
         return Ok(());
     }
     if !args.yes {
-        confirm(total, batches.len(), &me)?;
+        confirm(args.plan, total, batches.len(), &me)?;
     }
 
     let meter = Meter::new();
@@ -216,24 +198,26 @@ pub async fn apply(client: &Client, archive: &Archive, args: &Apply) -> Result<(
             tally(stopped.len(), "channel")
         );
     }
+    anyhow::ensure!(summary.failed == 0, "some messages could not be deleted");
     Ok(())
 }
 
-pub fn clear(archive: &Archive) -> Result<()> {
-    let count = archive.discard()?;
+pub fn clear(archive: &Archive, plan: i64) -> Result<()> {
+    let count = archive.discard(plan)?;
     eprintln!("removed {} from the queue", tally(count, "message"));
     Ok(())
 }
 
-fn confirm(total: usize, channels: usize, me: &User) -> Result<()> {
+fn confirm(plan: i64, total: usize, channels: usize, me: &User) -> Result<()> {
     if !io::stdin().is_terminal() {
         bail!("refusing to delete without confirmation: pass --yes");
     }
     eprint!(
-        "This permanently deletes {} from {} as {}. Type {total} to confirm: ",
+        "Plan {plan} permanently deletes {} from {} as {} ({}). Type {total} to confirm: ",
         tally(total, "message"),
         tally(channels, "channel"),
-        me.title()
+        me.title(),
+        me.id
     );
     io::stderr().flush()?;
     let mut answer = String::new();

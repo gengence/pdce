@@ -10,6 +10,7 @@ apps/desktop/src-tauri/gen/schemas/
 *.db-journal
 *.db-shm
 *.db-wal
+*.db.lock
 *.media/
 .pdce-*.part
 /exports/

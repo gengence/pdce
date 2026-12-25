@@ -1,10 +1,11 @@
 [package]
 name = "pdce-cli"
-description = "Export and delete Discord messages"
+description = "Archive, export, and delete Discord messages"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [[bin]]

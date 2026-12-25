@@ -2,7 +2,13 @@
   import { invoke } from "@tauri-apps/api/core";
   import type { Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { filter, tally, type Account, type Selection } from "./shared";
+  import {
+    filter,
+    snowflake,
+    tally,
+    type Account,
+    type Selection,
+  } from "./shared";
   import { Button } from "$lib/components/ui/button";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import * as Dialog from "$lib/components/ui/dialog";
@@ -109,14 +115,7 @@
       selection = { listed: [...checked] };
     } else if (mode === "manual") {
       const channels = [...new Set(manual.trim().split(/[\s,]+/))];
-      if (
-        channels.some(
-          (id) =>
-            !/^\d{1,20}$/.test(id) ||
-            BigInt(id) <= 0n ||
-            BigInt(id) > 9223372036854775807n,
-        )
-      ) {
+      if (!channels.every(snowflake)) {
         error = "Enter numeric channel IDs separated by commas or spaces.";
         return;
       }
@@ -146,8 +145,10 @@
   variant="outline"
   size="sm"
   disabled={busy || Boolean(loading)}
-  onclick={() => (open = true)}>Sync</Button
+  onclick={() => (open = true)}
 >
+  Sync
+</Button>
 <Dialog.Root
   bind:open={
     () => open,
@@ -180,11 +181,9 @@
               bind:value={mode}
               onValueChange={() => (error = "")}
             >
-              <Select.Trigger id="source" class="w-full"
-                >{sources.find(
-                  ([value]) => value === mode,
-                )?.[1]}</Select.Trigger
-              >
+              <Select.Trigger id="source" class="w-full">
+                {sources.find(([value]) => value === mode)?.[1]}
+              </Select.Trigger>
               <Select.Content>
                 {#each sources as [value, label] (value)}
                   <Select.Item
@@ -218,9 +217,9 @@
         {#if !listing}
           <Field.Field orientation="horizontal">
             <Checkbox id="threads" bind:checked={threads} />
-            <Field.Label for="threads"
-              >Include threads and forum posts</Field.Label
-            >
+            <Field.Label for="threads">
+              Include threads and forum posts
+            </Field.Label>
           </Field.Field>
         {/if}
         <div class="grid gap-2">
@@ -232,18 +231,20 @@
           />
           {#if listing}
             <div class="flex items-center justify-between">
-              <span class="text-muted-foreground"
-                >{checked.size} selected{listing.hidden
+              <span class="text-muted-foreground">
+                {checked.size} selected{listing.hidden
                   ? " · " + listing.hidden + " inaccessible"
-                  : ""}</span
-              >
+                  : ""}
+              </span>
               <Button
                 variant="ghost"
                 size="xs"
                 disabled={!filtered.length}
                 onclick={toggle}
-                >{all ? "Clear" : "Select"} {search ? "results" : "all"}</Button
               >
+                {all ? "Clear" : "Select"}
+                {search ? "results" : "all"}
+              </Button>
             </div>
           {/if}
           <ScrollArea class="h-72 rounded-lg border">
@@ -261,9 +262,9 @@
                       }}
                     />
                     <span class="min-w-0 flex-1 truncate">{row.label}</span>
-                    <span class="text-xs text-muted-foreground tabular-nums"
-                      >{row.id}</span
-                    >
+                    <span class="text-xs text-muted-foreground tabular-nums">
+                      {row.id}
+                    </span>
                   </label>
                 {:else}
                   <button
@@ -272,9 +273,9 @@
                     onclick={() => browse(row)}
                   >
                     <span class="min-w-0 flex-1 truncate">{row.label}</span>
-                    <span class="text-xs text-muted-foreground tabular-nums"
-                      >{row.id}</span
-                    >
+                    <span class="text-xs text-muted-foreground tabular-nums">
+                      {row.id}
+                    </span>
                   </button>
                 {/if}
               {:else}
@@ -300,9 +301,13 @@
       {#if servers || listing || !loading}
         <Dialog.Footer>
           {#if servers || listing}
-            <Button variant="outline" disabled={Boolean(loading)} onclick={back}
-              >Back</Button
+            <Button
+              variant="outline"
+              disabled={Boolean(loading)}
+              onclick={back}
             >
+              Back
+            </Button>
           {/if}
           {#if !loading && (listing || !servers)}
             <Button

@@ -13,11 +13,16 @@ use tokio::{io::AsyncWriteExt, task::spawn_blocking, time::sleep};
 
 use crate::{
     AGENT, Id, PARALLEL,
-    archive::{self, Archive, PAGE, Wanted},
+    archive::{self, Archive, PAGE},
     discord::{self, Client, Message},
 };
 
 const TRIES: u32 = 3;
+
+struct Wanted {
+    id: Id,
+    url: String,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -149,6 +154,18 @@ impl Store {
         Ok(tempfile::NamedTempFile::new_in(folder)?.into_temp_path())
     }
 
+    fn intact(&self, hash: &[u8; 32]) -> bool {
+        let path = self.path(hash);
+        if path.is_symlink() || !path.is_file() {
+            return false;
+        }
+        let mut hasher = blake3::Hasher::new();
+        File::open(path)
+            .and_then(|file| hasher.update_reader(file))
+            .is_ok()
+            && hasher.finalize().as_bytes() == hash
+    }
+
     fn adopt(&self, temp: TempPath) -> io::Result<([u8; 32], u64)> {
         let mut hasher = blake3::Hasher::new();
         let file = File::open(&temp)?;
@@ -156,7 +173,7 @@ impl Store {
         hasher.update_reader(file)?;
         let hash = *hasher.finalize().as_bytes();
         let path = self.path(&hash);
-        if !path.try_exists()? {
+        if !self.intact(&hash) {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -238,11 +255,11 @@ pub async fn run<F: Fetch>(
             for message in page {
                 let mut files = Vec::new();
                 for file in message.files() {
-                    if !seen.insert(file.id) {
+                    if file.id.get() == 0 || !seen.insert(file.id) {
                         continue;
                     }
                     if let Some(hash) = archive.kept(file.id)?
-                        && store.path(&hash).is_file()
+                        && store.intact(&hash)
                     {
                         continue;
                     }
@@ -366,6 +383,7 @@ mod tests {
         async fn refresh(&self, channel: Id, message: Id) -> Result<Option<Message>, Error> {
             assert_eq!(channel, Id::new(1));
             self.refreshed.set(self.refreshed.get() + 1);
+            tokio::task::yield_now().await;
             if self.unauthorized {
                 return Err(discord::Error::Unauthorized.into());
             }
@@ -482,6 +500,32 @@ mod tests {
         assert_eq!(outcome.summary.saved, 1);
         assert_eq!(outcome.summary.expired, 2);
         assert_eq!(fake.calls.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn repairs_corrupt_files() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::new(root.path().to_owned());
+        let archive = seeded(&[(1, "https://a/one")]);
+        let mut fake = Fake::default();
+        fake.files.insert("https://a/one", b"first");
+        let channels = [Id::new(1)];
+        for _ in 0..2 {
+            let outcome = run(
+                &fake,
+                &archive,
+                &store,
+                &channels,
+                Options::default(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(outcome.summary.saved, 1);
+            let hash = archive.kept(Id::new(101)).unwrap().unwrap();
+            assert_eq!(fs::read(store.path(&hash)).unwrap(), b"first");
+            fs::write(store.path(&hash), b"wrong").unwrap();
+        }
     }
 
     #[tokio::test]
